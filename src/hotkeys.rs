@@ -1,0 +1,191 @@
+//! Global hotkey chords: parsed from the Settings text, rendered back to it.
+
+/// One global chord: modifiers plus a supported key, kept independent of any
+/// platform crate so Settings and the shell logic stay testable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chord {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub win: bool,
+    /// Canonical uppercase key token: `Q`, `1`, `F5`, `SPACE`.
+    pub key: String,
+}
+
+impl Chord {
+    /// `Ctrl+Shift+F5`, tolerant of case and spaces. A chord always needs at
+    /// least one modifier, so a bare key can never hijack typing.
+    pub fn parse(text: &str) -> Option<Self> {
+        let tokens: Vec<&str> = text.split('+').map(str::trim).collect();
+        let (key_token, modifier_tokens) = tokens.split_last()?;
+        let key = normalize_key(key_token)?;
+        if modifier_tokens.is_empty() {
+            return None;
+        }
+
+        let mut chord = Self {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            win: false,
+            key,
+        };
+        for token in modifier_tokens {
+            let slot = match token.to_ascii_lowercase().as_str() {
+                "ctrl" | "control" => &mut chord.ctrl,
+                "alt" => &mut chord.alt,
+                "shift" => &mut chord.shift,
+                "win" | "super" | "meta" => &mut chord.win,
+                _ => return None,
+            };
+            if std::mem::replace(slot, true) {
+                return None;
+            }
+        }
+
+        Some(chord)
+    }
+
+    pub fn to_text(&self) -> String {
+        let mut parts = Vec::new();
+        for (set, name) in [
+            (self.ctrl, "Ctrl"),
+            (self.alt, "Alt"),
+            (self.shift, "Shift"),
+            (self.win, "Win"),
+        ] {
+            if set {
+                parts.push(name);
+            }
+        }
+        parts.push(&self.key);
+        parts.join("+")
+    }
+}
+
+fn normalize_key(token: &str) -> Option<String> {
+    let token = token.to_ascii_uppercase();
+    match token.as_str() {
+        "SPACE" | "ENTER" | "TAB" => return Some(token),
+        _ => {}
+    }
+    let mut chars = token.chars();
+    if matches!((chars.next(), chars.next()), (Some(letter), None) if letter.is_ascii_alphanumeric())
+    {
+        return Some(token);
+    }
+    let digits = token.strip_prefix('F')?;
+    let number: u8 = digits.parse().ok()?;
+    (1..=12).contains(&number).then_some(token)
+}
+
+/// The two hotkeys introduced with the Popup. The Bar hotkey stays Alt+Space
+/// until the configurable-hotkeys ticket; these live in Settings now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hotkeys {
+    pub selection_mode: Chord,
+    pub selected_text: Chord,
+}
+
+impl Default for Hotkeys {
+    fn default() -> Self {
+        Self {
+            selection_mode: chord(true, true, false, false, "Q"),
+            selected_text: chord(true, true, false, false, "W"),
+        }
+    }
+}
+
+fn chord(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> Chord {
+    Chord {
+        ctrl,
+        alt,
+        shift,
+        win,
+        key: key.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Chord, Hotkeys};
+
+    #[test]
+    fn a_chord_parses_to_modifiers_and_a_key_and_round_trips() {
+        for (text, ctrl, alt, shift, win, key) in [
+            ("Ctrl+Alt+Q", true, true, false, false, "Q"),
+            (" ctrl + shift + space ", true, false, true, false, "SPACE"),
+            ("Win+F5", false, false, false, true, "F5"),
+            ("Alt+Shift+1", false, true, true, false, "1"),
+        ] {
+            let chord = Chord::parse(text).expect(text);
+            assert_eq!(
+                chord,
+                Chord {
+                    ctrl,
+                    alt,
+                    shift,
+                    win,
+                    key: key.to_string()
+                },
+                "{text}"
+            );
+            assert_eq!(
+                chord.to_text(),
+                canonical(ctrl, alt, shift, win, key),
+                "{text}"
+            );
+        }
+    }
+
+    fn canonical(ctrl: bool, alt: bool, shift: bool, win: bool, key: &str) -> String {
+        let mut parts = Vec::new();
+        if ctrl {
+            parts.push("Ctrl");
+        }
+        if alt {
+            parts.push("Alt");
+        }
+        if shift {
+            parts.push("Shift");
+        }
+        if win {
+            parts.push("Win");
+        }
+        parts.push(key);
+        parts.join("+")
+    }
+
+    #[test]
+    fn a_chord_needs_a_modifier_and_a_supported_key() {
+        for text in [
+            "Q",
+            "Ctrl",
+            "Ctrl+",
+            "+Q",
+            "Ctrl+Alt+F13",
+            "Ctrl+Alt+Escape",
+            "Ctrl+Alt+PrintScreen",
+            "Ctrl+Alt",
+            "Ctrl+Alt+Alt",
+            "Ctrl+Alt+OO",
+        ] {
+            assert_eq!(Chord::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn punctuation_keys_are_not_supported() {
+        assert_eq!(Chord::parse("Ctrl+Alt+;"), None);
+    }
+
+    #[test]
+    fn the_defaults_are_comfortable_and_do_not_collide_with_alt_space() {
+        let hotkeys = Hotkeys::default();
+        assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
+        assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
+        assert_ne!(hotkeys.selection_mode.to_text(), "Alt+Space");
+        assert_ne!(hotkeys.selected_text.to_text(), "Alt+Space");
+        assert_ne!(hotkeys.selection_mode, hotkeys.selected_text);
+    }
+}
