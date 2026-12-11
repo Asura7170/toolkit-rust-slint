@@ -7,7 +7,7 @@ use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
 use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
 use toolkit::settings::Settings;
-use toolkit::{LlmServices, Shell, ShellEvent};
+use toolkit::{LlmServices, Shell, ShellPlatform};
 
 fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
@@ -43,7 +43,9 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut shell = shell.borrow_mut();
             while let Ok(event) = receiver.try_recv() {
                 if event.state == HotKeyState::Pressed {
-                    shell.handle(ShellEvent::Hotkey);
+                    if let Some(shell_event) = shell.platform().shell_event_for_hotkey(event.id()) {
+                        shell.handle(shell_event);
+                    }
                 }
             }
             shell.tick(Instant::now());

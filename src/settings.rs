@@ -1,6 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::hotkeys::{Chord, Hotkeys};
 use crate::llm::LlmConfig;
 
 /// The Bar mode keywords. Each is matched exactly as the first token followed
@@ -68,6 +69,7 @@ impl Keywords {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub keywords: Keywords,
+    pub hotkeys: Hotkeys,
     pub llm: LlmConfig,
 }
 
@@ -78,6 +80,22 @@ impl Settings {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
+            let value = value.trim();
+            match key.trim() {
+                "selection_mode_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.selection_mode = chord;
+                    }
+                    continue;
+                }
+                "selected_text_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.selected_text = chord;
+                    }
+                    continue;
+                }
+                _ => {}
+            }
             let target = match key.trim() {
                 "calculator" => &mut settings.keywords.calculator,
                 "emoji" => &mut settings.keywords.emoji,
@@ -89,7 +107,6 @@ impl Settings {
                 "model" => &mut settings.llm.model,
                 _ => continue,
             };
-            let value = value.trim();
             if !value.chars().any(char::is_whitespace) {
                 *target = value.to_string();
             }
@@ -100,13 +117,15 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nendpoint={}\nmodel={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nendpoint={}\nmodel={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
             keywords.clipboard,
             keywords.timer,
             keywords.capture,
+            self.hotkeys.selection_mode.to_text(),
+            self.hotkeys.selected_text.to_text(),
             self.llm.endpoint,
             self.llm.model,
         )
@@ -225,6 +244,52 @@ mod tests {
         assert_eq!(Settings::load(&path), settings);
 
         fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn hotkey_chords_round_trip_through_the_settings_text() {
+        let settings = Settings {
+            hotkeys: crate::hotkeys::Hotkeys {
+                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
+                selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
+            },
+            ..Settings::default()
+        };
+
+        let text = settings.to_text();
+        assert!(
+            text.contains("selection_mode_hotkey=Ctrl+Shift+F5"),
+            "{text}"
+        );
+        assert!(text.contains("selected_text_hotkey=Alt+Win+1"), "{text}");
+        assert_eq!(Settings::from_text(&text), settings);
+    }
+
+    #[test]
+    fn default_hotkeys_are_persisted_and_loaded_when_the_file_says_nothing() {
+        let settings = Settings::default();
+        let text = settings.to_text();
+
+        assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
+        assert!(text.contains("selected_text_hotkey=Ctrl+Alt+W"), "{text}");
+        assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
+        assert_eq!(
+            Settings::from_text("emoji=e\n").hotkeys,
+            Settings::default().hotkeys
+        );
+    }
+
+    #[test]
+    fn an_unparseable_hotkey_line_falls_back_to_its_default() {
+        let settings = Settings::from_text(
+            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\n",
+        );
+
+        assert_eq!(
+            settings.hotkeys,
+            Settings::default().hotkeys,
+            "an invalid chord never replaces the default"
+        );
     }
 
     #[test]
