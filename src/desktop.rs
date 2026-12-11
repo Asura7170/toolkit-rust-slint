@@ -17,12 +17,21 @@ use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
 use windows::Win32::UI::Shell::{
     FOLDERID_Downloads, ILFree, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, SHFILEINFOW,
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, FILEOPENDIALOGOPTIONS, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+    FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
@@ -35,17 +44,20 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindow, SetForegroundWindow,
 };
 
+use crate::actions::{Action, ActionIcon, EditorStep};
+use crate::double_chord;
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::library::{DownloadCandidate, Favorite};
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
-use crate::settings::{Keywords, Settings as SettingsData};
+use crate::settings::{Keywords, Sequences, Settings as SettingsData};
+use crate::win_double_chord::SequenceHook;
 use crate::win_selection::WindowsSelection;
 use crate::{
-    Bar, FavoriteEntry, Popup, ResultRow, ResultWindow, Settings, Shell, ShellEvent, ShellPlatform,
-    TimerAlert, Tray, WorkArea,
+    ActionEditor, ActionEntry, Bar, FavoriteEntry, Popup, PopupEntry, ResultRow, ResultWindow,
+    Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
 };
 
 struct HotkeyIds {
@@ -58,6 +70,7 @@ struct HotkeyIds {
 pub struct Desktop {
     bar: Bar,
     popup: Popup,
+    action_editor: ActionEditor,
     result: ResultWindow,
     settings: Settings,
     tray: Tray,
@@ -66,6 +79,8 @@ pub struct Desktop {
     hotkey_manager: Option<GlobalHotKeyManager>,
     registered_hotkeys: Vec<HotKey>,
     hotkey_ids: Option<HotkeyIds>,
+    sequence_hook: Option<SequenceHook>,
+    fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
 }
@@ -74,6 +89,7 @@ impl Desktop {
     pub fn new() -> Result<Self, PlatformError> {
         let bar = Bar::new()?;
         let popup = Popup::new()?;
+        let action_editor = ActionEditor::new()?;
         let result = ResultWindow::new()?;
         let settings = Settings::new()?;
         let tray = Tray::new()?;
@@ -87,6 +103,7 @@ impl Desktop {
         Ok(Self {
             bar,
             popup,
+            action_editor,
             result,
             settings,
             tray,
@@ -95,6 +112,8 @@ impl Desktop {
             hotkey_manager: None,
             registered_hotkeys: Vec::new(),
             hotkey_ids: None,
+            sequence_hook: None,
+            fallback_hotkey: None,
             previous_foreground: None,
             icons: HashMap::new(),
         })
@@ -204,6 +223,12 @@ impl Desktop {
         });
 
         let weak = shell.clone();
+        self.settings
+            .on_sequences_edited(move |enabled, window_ms| {
+                dispatch(&weak, ShellEvent::SequencesChanged { enabled, window_ms });
+            });
+
+        let weak = shell.clone();
         self.settings.on_hotkeys_edited(move |hotkeys| {
             dispatch(
                 &weak,
@@ -222,6 +247,65 @@ impl Desktop {
         let weak = shell.clone();
         self.popup.on_dismissed(move || {
             dispatch(&weak, ShellEvent::PopupDismissed);
+        });
+
+        let weak = shell.clone();
+        self.popup.on_new_action_requested(move || {
+            dispatch(&weak, ShellEvent::NewAction);
+        });
+
+        let weak = shell.clone();
+        self.action_editor.on_icon_chosen(move |key| {
+            dispatch(&weak, ShellEvent::ActionIconChosen(key.to_string()));
+        });
+
+        let weak = shell.clone();
+        self.action_editor.on_svg_upload_requested(move || {
+            dispatch(&weak, ShellEvent::ActionSvgUpload);
+        });
+
+        let weak = shell.clone();
+        self.action_editor.on_back_requested(move || {
+            dispatch(&weak, ShellEvent::ActionEditorBack);
+        });
+
+        let weak = shell.clone();
+        self.action_editor.on_cancelled(move || {
+            dispatch(&weak, ShellEvent::ActionEditorCancelled);
+        });
+
+        let weak = shell.clone();
+        self.action_editor.on_saved(move |name, instruction| {
+            dispatch(
+                &weak,
+                ShellEvent::ActionCreated {
+                    name: name.to_string(),
+                    instruction: instruction.to_string(),
+                },
+            );
+        });
+
+        let weak = shell.clone();
+        self.action_editor.window().on_close_requested(move || {
+            dispatch(&weak, ShellEvent::ActionEditorCancelled);
+            CloseRequestResponse::HideWindow
+        });
+
+        let weak = shell.clone();
+        self.settings
+            .on_action_instruction_edited(move |index, instruction| {
+                dispatch(
+                    &weak,
+                    ShellEvent::ActionInstructionEdited {
+                        index: index as usize,
+                        instruction: instruction.to_string(),
+                    },
+                );
+            });
+
+        let weak = shell.clone();
+        self.settings.on_action_removed(move |index| {
+            dispatch(&weak, ShellEvent::ActionRemoved(index as usize));
         });
 
         let weak = shell.clone();
@@ -270,6 +354,65 @@ impl Desktop {
 fn dispatch(shell: &Weak<RefCell<Shell<Desktop>>>, event: ShellEvent) {
     if let Some(shell) = shell.upgrade() {
         shell.borrow_mut().handle(event);
+    }
+}
+
+/// The Popup and Settings carry built-in icons as a key and user SVGs as an
+/// image loaded from the file the user picked.
+fn icon_parts(icon: &ActionIcon) -> (slint::SharedString, slint::Image, bool) {
+    match icon {
+        ActionIcon::Builtin(key) => (key.as_str().into(), slint::Image::default(), false),
+        ActionIcon::Svg(path) => (
+            "".into(),
+            slint::Image::load_from_path(path).unwrap_or_default(),
+            true,
+        ),
+    }
+}
+
+/// The native file picker for a user-supplied SVG icon.
+fn pick_svg_dialog() -> Option<PathBuf> {
+    unsafe {
+        let uninitialize = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = (|| {
+            let dialog: IFileOpenDialog = CoCreateInstance(
+                &FileOpenDialog,
+                None::<&windows::core::IUnknown>,
+                CLSCTX_INPROC_SERVER,
+            )
+            .ok()?;
+            let _ = dialog.SetTitle(w!("Choose an SVG icon"));
+            let filters = [COMDLG_FILTERSPEC {
+                pszName: w!("SVG images"),
+                pszSpec: w!("*.svg"),
+            }];
+            let _ = dialog.SetFileTypes(&filters);
+            let options = dialog.GetOptions().ok()?;
+            let _ = dialog.SetOptions(FILEOPENDIALOGOPTIONS(
+                options.0 | FOS_FILEMUSTEXIST.0 | FOS_PATHMUSTEXIST.0 | FOS_FORCEFILESYSTEM.0,
+            ));
+            if dialog.Show(None).is_err() {
+                return None;
+            }
+            let item = dialog.GetResult().ok()?;
+            let display = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+            if display.0.is_null() {
+                return None;
+            }
+            let mut length = 0usize;
+            while *display.0.add(length) != 0 {
+                length += 1;
+            }
+            let path = PathBuf::from(String::from_utf16_lossy(std::slice::from_raw_parts(
+                display.0, length,
+            )));
+            CoTaskMemFree(Some(display.0 as *const _));
+            Some(path)
+        })();
+        if uninitialize {
+            CoUninitialize();
+        }
+        result
     }
 }
 
@@ -331,6 +474,13 @@ impl ShellPlatform for Desktop {
     }
 
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
+        if self
+            .fallback_hotkey
+            .as_ref()
+            .is_some_and(|(_, hotkey)| hotkey.id() == id)
+        {
+            return Some(ShellEvent::DoubleChordHotkey);
+        }
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
@@ -343,17 +493,62 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
+        self.sequence_hook = None;
+        if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
+            let _ = manager.unregister_all(&[hotkey]);
+        }
+
+        if sequences.enabled {
+            let binding = double_chord::binding_for(&sequences.chord, sequences.window_ms)
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not a supported sequence key",
+                        sequences.chord.to_text()
+                    )
+                })?;
+            self.sequence_hook = Some(SequenceHook::install(binding)?);
+        } else {
+            let manager =
+                GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
+            let hotkey = chord_hotkey(&sequences.chord)
+                .ok_or_else(|| format!("{} is not a supported key", sequences.chord.to_text()))?;
+            manager.register(hotkey).map_err(|error| {
+                format!(
+                    "{} single-chord fallback: {error}",
+                    sequences.chord.to_text()
+                )
+            })?;
+            self.fallback_hotkey = Some((manager, hotkey));
+        }
+        Ok(())
+    }
+
+    fn take_sequence_fired(&mut self) -> bool {
+        self.sequence_hook
+            .as_mut()
+            .is_some_and(SequenceHook::take_fired)
+    }
+
     fn set_selection_mode(&mut self, active: bool) {
         self.selection.set_mode(active);
     }
 
-    fn show_popup(&mut self, actions: &[String], at: Point) {
-        let actions: Vec<slint::SharedString> = actions
+    fn show_popup(&mut self, actions: &[Action], at: Point) {
+        let entries: Vec<PopupEntry> = actions
             .iter()
-            .map(|action| action.as_str().into())
+            .map(|action| {
+                let (icon_key, icon_image, has_svg) = icon_parts(&action.icon);
+                PopupEntry {
+                    name: action.name.as_str().into(),
+                    icon_key,
+                    icon_image,
+                    has_svg,
+                }
+            })
             .collect();
         self.popup
-            .set_actions(ModelRc::new(VecModel::from(actions)));
+            .set_actions(ModelRc::new(VecModel::from(entries)));
         if let Err(error) = self.popup.show() {
             eprintln!("could not show the Popup: {error}");
             return;
@@ -524,6 +719,10 @@ impl ShellPlatform for Desktop {
         self.settings
             .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
         self.settings
+            .set_sequence_enabled(settings.sequences.enabled);
+        self.settings
+            .set_sequence_window(f32::from(settings.sequences.window_ms));
+        self.settings
             .set_llm_endpoint(settings.llm.endpoint.as_str().into());
         self.settings
             .set_llm_model(settings.llm.model.as_str().into());
@@ -575,6 +774,77 @@ impl ShellPlatform for Desktop {
             .collect();
         self.settings
             .set_favorites(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn show_actions(&mut self, actions: &[Action]) {
+        let rows: Vec<ActionEntry> = actions
+            .iter()
+            .map(|action| {
+                let (icon_key, icon_image, has_svg) = icon_parts(&action.icon);
+                ActionEntry {
+                    name: action.name.as_str().into(),
+                    instruction: action.instruction.as_str().into(),
+                    icon_key,
+                    icon_image,
+                    has_svg,
+                }
+            })
+            .collect();
+        self.settings
+            .set_actions(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>) {
+        let icons: Vec<slint::SharedString> = crate::actions::BUILTIN_ICONS
+            .iter()
+            .map(|key| (*key).into())
+            .collect();
+        self.action_editor
+            .set_builtin_icons(ModelRc::new(VecModel::from(icons)));
+        self.action_editor.set_error_text("".into());
+        let (icon_key, icon_image, has_svg) = match icon {
+            Some(icon) => icon_parts(icon),
+            None => (
+                slint::SharedString::default(),
+                slint::Image::default(),
+                false,
+            ),
+        };
+        self.action_editor.set_icon_key(icon_key);
+        self.action_editor.set_icon_image(icon_image);
+        self.action_editor.set_has_svg(has_svg);
+        if step == EditorStep::ChooseIcon {
+            self.action_editor.set_step(1);
+            self.action_editor.set_action_name("".into());
+            self.action_editor.set_action_instruction("".into());
+        } else {
+            self.action_editor.set_step(2);
+        }
+        if let Err(error) = self.action_editor.show() {
+            eprintln!("could not show the Action editor: {error}");
+            return;
+        }
+        self.action_editor
+            .window()
+            .with_winit_window(|window| window.focus_window());
+    }
+
+    fn show_action_editor_error(&mut self, text: &str) {
+        self.action_editor.set_error_text(text.into());
+    }
+
+    fn hide_action_editor(&mut self) {
+        if let Err(error) = self.action_editor.hide() {
+            eprintln!("could not hide the Action editor: {error}");
+        }
+    }
+
+    fn action_editor_visible(&self) -> bool {
+        self.action_editor.window().is_visible()
+    }
+
+    fn pick_svg_file(&mut self) -> Option<PathBuf> {
+        pick_svg_dialog()
     }
 
     fn show_llm_status(&mut self, text: &str) {
