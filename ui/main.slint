@@ -1,4 +1,4 @@
-import { Button, LineEdit, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ListView, ScrollView, Slider, VerticalBox } from "std-widgets.slint";
 
 export struct ResultRow {
     title: string,
@@ -183,6 +183,8 @@ export component Settings inherits Window {
     in-out property <string> capture-keyword: "x";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
+    in-out property <bool> sequence-enabled: true;
+    in-out property <float> sequence-window: 300;
     in-out property <string> llm-endpoint;
     in-out property <string> llm-model;
     in-out property <string> llm-api-key;
@@ -193,12 +195,14 @@ export component Settings inherits Window {
 
     callback keywords-edited(KeywordSet);
     callback hotkeys-edited(HotkeySet);
+    callback sequences-edited(bool, int);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
     callback favorite-added(string, string);
     callback favorite-removed(int);
 
-    VerticalBox {
+    ScrollView {
+        VerticalBox {
         padding: 24px;
         spacing: 10px;
         alignment: start;
@@ -446,6 +450,66 @@ export component Settings inherits Window {
         }
 
         Text {
+            text: "Popup sequence";
+            color: #1b1e24;
+            font-size: 15px;
+        }
+
+        Text {
+            text: "On Windows, pressing Ctrl+C twice inside the window opens the Popup for the fresh copy. A single Ctrl+C still copies normally.";
+            color: #4a4f59;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        CheckBox {
+            text: "Ctrl+C C opens the Popup";
+            checked <=> root.sequence-enabled;
+            toggled => {
+                root.sequences-edited(root.sequence-enabled, root.sequence-window);
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Text {
+                text: "Second copy within";
+                color: #4a4f59;
+                font-size: 14px;
+                width: 150px;
+                vertical-alignment: center;
+            }
+
+            Slider {
+                minimum: 200;
+                maximum: 500;
+                step: 10;
+                value <=> root.sequence-window;
+                enabled: root.sequence-enabled;
+                horizontal-stretch: 1;
+                released(value) => {
+                    root.sequences-edited(root.sequence-enabled, round(value));
+                }
+            }
+
+            Text {
+                text: "\{round(root.sequence-window)} ms";
+                color: #4a4f59;
+                font-size: 14px;
+                width: 64px;
+                vertical-alignment: center;
+            }
+        }
+
+        Text {
+            text: "The Ctrl+C C sequence uses a low-level keyboard hook. It observes keystrokes to detect the double chord and never stores or logs them, but some antivirus products may flag it. It does nothing over elevated windows or on the lock screen. When the sequence is disabled, a single Ctrl+C opens the Popup instead of copying.";
+            color: #4a4f59;
+            font-size: 12px;
+            wrap: word-wrap;
+        }
+
+        Text {
             text: "Favorites";
             color: #1b1e24;
             font-size: 15px;
@@ -640,6 +704,7 @@ export component Settings inherits Window {
             font-size: 13px;
             wrap: word-wrap;
             visible: root.llm-status != "";
+        }
         }
     }
 }

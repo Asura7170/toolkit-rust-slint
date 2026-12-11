@@ -4,6 +4,7 @@ pub mod actions;
 pub mod calculator;
 pub mod colors;
 pub mod desktop;
+pub mod double_chord;
 pub mod emoji;
 pub mod hotkeys;
 pub mod library;
@@ -13,6 +14,8 @@ pub mod routing;
 pub mod selection;
 pub mod settings;
 pub mod timer;
+#[cfg(windows)]
+pub mod win_double_chord;
 #[cfg(windows)]
 pub mod win_selection;
 
@@ -29,7 +32,7 @@ use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{Point, SelectionProbe, Target};
-use settings::Keywords;
+use settings::{Keywords, Sequences};
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,6 +75,11 @@ pub trait ShellPlatform: SelectionProbe {
     fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String>;
     /// The shell event a registered hotkey id stands for, if any.
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent>;
+    /// Installs or replaces the Ctrl+C C Popup sequence: the low-level keyboard
+    /// hook while enabled, the single-chord fallback while disabled.
+    fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String>;
+    /// True when the sequence fired since the last poll.
+    fn take_sequence_fired(&mut self) -> bool;
     /// Installs or removes the mouse hook that tracks a drag in Selection mode.
     fn set_selection_mode(&mut self, active: bool);
     /// Shows the Popup with these Action names near the point.
@@ -125,6 +133,8 @@ pub enum ShellEvent {
     SelectionModeHotkey,
     /// The selected-text hotkey fired for text already selected in any app.
     SelectedTextHotkey,
+    /// The Ctrl+C C sequence, or its single-chord fallback, fired.
+    DoubleChordHotkey,
     /// Escape was pressed inside the Bar or the Popup.
     Escape,
     /// The Bar lost the foreground.
@@ -144,6 +154,8 @@ pub enum ShellEvent {
         selection_mode: String,
         selected_text: String,
     },
+    /// The Popup sequence was enabled, disabled or retimed in Settings.
+    SequencesChanged { enabled: bool, window_ms: i32 },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
     /// A Favorite was removed in Settings.
@@ -237,6 +249,9 @@ impl<P: ShellPlatform> Shell<P> {
         if let Err(error) = platform.register_hotkeys(&settings.hotkeys) {
             eprintln!("the global hotkeys are unavailable: {error}");
         }
+        if let Err(error) = platform.set_sequences(&settings.sequences) {
+            eprintln!("the Popup sequence is unavailable: {error}");
+        }
         let favorites = settings_path
             .as_deref()
             .map(|path| Favorites::load(&favorites_path(path)))
@@ -294,7 +309,7 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::SelectedTextHotkey => {
+            ShellEvent::SelectedTextHotkey | ShellEvent::DoubleChordHotkey => {
                 let point = self.platform.cursor();
                 self.open_popup_at(point);
             }
@@ -390,6 +405,26 @@ impl<P: ShellPlatform> Shell<P> {
                     return;
                 }
                 self.settings.hotkeys = hotkeys;
+                self.save_settings();
+            }
+            ShellEvent::SequencesChanged { enabled, window_ms } => {
+                let sequences = Sequences {
+                    enabled,
+                    window_ms: window_ms.clamp(
+                        i32::from(Sequences::MIN_WINDOW_MS),
+                        i32::from(Sequences::MAX_WINDOW_MS),
+                    ) as u16,
+                    ..self.settings.sequences.clone()
+                };
+                let previous = self.settings.sequences.clone();
+                if let Err(error) = self.platform.set_sequences(&sequences) {
+                    eprintln!("could not install the Popup sequence: {error}");
+                    if let Err(restore) = self.platform.set_sequences(&previous) {
+                        eprintln!("could not restore the previous Popup sequence: {restore}");
+                    }
+                    return;
+                }
+                self.settings.sequences = sequences;
                 self.save_settings();
             }
             ShellEvent::FavoriteAdded { name, target } => {
@@ -567,6 +602,9 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
+        if self.platform.take_sequence_fired() {
+            self.handle(ShellEvent::DoubleChordHotkey);
+        }
         if let Some(receiver) = self.pending_ask.take() {
             match receiver.try_recv() {
                 Ok(result) => self.handle(ShellEvent::AiAnswered(result)),
