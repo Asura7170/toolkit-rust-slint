@@ -45,6 +45,12 @@ struct FakePlatform {
     copied_images: Vec<Capture>,
     image_copy_works: bool,
     ocr_shown: Vec<(Models, String)>,
+    action_editor_visible: bool,
+    action_editor_step: Option<toolkit::actions::EditorStep>,
+    action_editor_icon: Option<toolkit::actions::ActionIcon>,
+    action_editor_errors: Vec<String>,
+    actions_shown: Vec<toolkit::actions::Action>,
+    picked_svg: Option<PathBuf>,
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
@@ -108,6 +114,12 @@ impl FakePlatform {
             copied_images: Vec::new(),
             image_copy_works: true,
             ocr_shown: Vec::new(),
+            action_editor_visible: false,
+            action_editor_step: None,
+            action_editor_icon: None,
+            action_editor_errors: Vec::new(),
+            actions_shown: Vec::new(),
+            picked_svg: None,
             result_visible: false,
             result_text: None,
             result_can_replace: false,
@@ -186,11 +198,41 @@ impl ShellPlatform for FakePlatform {
         }
     }
 
-    fn show_popup(&mut self, actions: &[String], enabled: &[bool], at: Point) {
+    fn show_popup(&mut self, entries: &[toolkit::PopupItem], _new_action: bool, at: Point) {
         self.popup_visible = true;
-        self.popup_actions = actions.to_vec();
-        self.popup_enabled = enabled.to_vec();
+        self.popup_actions = entries.iter().map(|entry| entry.name.clone()).collect();
+        self.popup_enabled = entries.iter().map(|entry| entry.enabled).collect();
         self.popup_point = Some(at);
+    }
+
+    fn show_actions(&mut self, actions: &[toolkit::actions::Action]) {
+        self.actions_shown = actions.to_vec();
+    }
+
+    fn show_action_editor(
+        &mut self,
+        step: toolkit::actions::EditorStep,
+        icon: Option<&toolkit::actions::ActionIcon>,
+    ) {
+        self.action_editor_visible = true;
+        self.action_editor_step = Some(step);
+        self.action_editor_icon = icon.cloned();
+    }
+
+    fn show_action_editor_error(&mut self, text: &str) {
+        self.action_editor_errors.push(text.to_string());
+    }
+
+    fn hide_action_editor(&mut self) {
+        self.action_editor_visible = false;
+    }
+
+    fn action_editor_visible(&self) -> bool {
+        self.action_editor_visible
+    }
+
+    fn pick_svg_file(&mut self) -> Option<PathBuf> {
+        self.picked_svg.take()
     }
 
     fn hide_popup(&mut self) {
@@ -1040,7 +1082,7 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1064,7 +1106,10 @@ fn the_double_chord_opens_the_popup_on_the_fresh_copy() {
     shell.handle(ShellEvent::DoubleChordHotkey);
 
     assert!(shell.platform().popup_visible);
-    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 70, y: 80 }));
     assert!(!shell.selection_mode());
     assert_eq!(
@@ -1214,7 +1259,10 @@ fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
     shell.poll();
 
     assert!(shell.platform().popup_visible, "the Popup opens on release");
-    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
     assert_eq!(
         shell.platform().simulate_calls,
@@ -1291,7 +1339,10 @@ fn the_selected_text_hotkey_opens_the_popup_without_selection_mode() {
     shell.handle(ShellEvent::SelectedTextHotkey);
 
     assert!(shell.platform().popup_visible);
-    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 50, y: 60 }));
     assert!(!shell.selection_mode());
 }
@@ -1311,7 +1362,7 @@ fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it
     );
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
 
     assert!(
         !shell.platform().popup_visible,
@@ -1366,7 +1417,7 @@ fn the_translate_action_uses_its_own_instruction() {
     );
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(1));
+    shell.handle(ShellEvent::PopupAction(2));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1389,7 +1440,7 @@ fn replace_is_offered_only_when_the_selection_is_still_held() {
             shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
         shell.handle(ShellEvent::SelectedTextHotkey);
-        shell.handle(ShellEvent::PopupAction(0));
+        shell.handle(ShellEvent::PopupAction(1));
         poll_until(&mut shell, |platform| {
             platform.result_text.as_deref() != Some("Waiting for the endpoint...")
         });
@@ -1412,7 +1463,7 @@ fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1438,7 +1489,7 @@ fn a_failed_replacement_copies_the_text_and_says_so() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1511,7 +1562,7 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
 
     assert!(!shell.platform().popup_visible);
     assert!(shell.platform().result_visible);
@@ -2008,4 +2059,318 @@ fn switching_to_a_missing_model_is_refused_and_keeps_small() {
         shell.platform().last_ocr_status(),
         "Download the medium model in Settings before switching to it."
     );
+}
+
+fn action_shell(
+    platform: FakePlatform,
+    chat: Arc<FakeChat>,
+    settings_path: std::path::PathBuf,
+) -> Shell<FakePlatform> {
+    Shell::with_llm(
+        platform,
+        configured_settings(),
+        Some(settings_path),
+        LlmServices {
+            client: chat,
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+    )
+}
+
+fn action_temp_folder(name: &str) -> std::path::PathBuf {
+    let folder =
+        std::env::temp_dir().join(format!("toolkit-e2e-actions-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn an_uploaded_svg_is_accepted_and_an_invalid_file_is_rejected_with_a_message() {
+    let folder = action_temp_folder("svg");
+    let settings_path = folder.join("settings.conf");
+    let icon_path = folder.join("custom-icon.svg");
+    std::fs::write(
+        &icon_path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M2 12h20" stroke="#000" stroke-width="2"/></svg>"##,
+    )
+    .unwrap();
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    platform.picked_svg = Some(icon_path.clone());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path.clone(),
+    );
+    let actions_path = folder.join("actions.tsv");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::NewAction);
+    shell.handle(ShellEvent::ActionSvgUpload);
+
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::WriteInstruction)
+    );
+    assert_eq!(
+        shell.platform().action_editor_icon,
+        Some(toolkit::actions::ActionIcon::Svg(icon_path.clone()))
+    );
+
+    shell.handle(ShellEvent::ActionCreated {
+        name: "Line".to_string(),
+        instruction: "Explain the following text.".to_string(),
+    });
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_actions.last().map(String::as_str),
+        Some("Line")
+    );
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        text.contains(&format!("svg:{}\tLine", icon_path.to_string_lossy())),
+        "{text}"
+    );
+
+    let invalid_path = folder.join("broken.svg");
+    std::fs::write(&invalid_path, "not an svg").unwrap();
+    shell.handle(ShellEvent::NewAction);
+    shell.platform_mut().picked_svg = Some(invalid_path);
+    shell.handle(ShellEvent::ActionSvgUpload);
+
+    assert!(
+        shell.platform().action_editor_visible,
+        "an invalid file keeps the editor open"
+    );
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::ChooseIcon),
+        "an invalid file never advances to step 2"
+    );
+    let error = shell
+        .platform()
+        .action_editor_errors
+        .last()
+        .expect("a clear rejection message");
+    assert!(error.to_lowercase().contains("svg"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&actions_path)
+            .expect("actions file")
+            .lines()
+            .count(),
+        4,
+        "the invalid file created nothing"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn creating_an_action_from_the_popup_takes_two_steps_and_it_appears_in_the_popup() {
+    let folder = action_temp_folder("create");
+    let settings_path = folder.join("settings.conf");
+    let actions_path = folder.join("actions.tsv");
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path,
+    );
+
+    assert!(actions_path.exists(), "the first run seeds the Actions");
+    let seeded = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(seeded.contains("Listen"), "{seeded}");
+    assert!(seeded.contains("Summarize"), "{seeded}");
+    assert!(seeded.contains("Translate"), "{seeded}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
+
+    shell.handle(ShellEvent::NewAction);
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the editor replaces the Popup"
+    );
+    assert!(shell.platform().action_editor_visible);
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::ChooseIcon),
+        "step 1 is the icon choice"
+    );
+
+    shell.handle(ShellEvent::ActionIconChosen("sparkles".to_string()));
+
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::WriteInstruction),
+        "step 2 writes the instruction"
+    );
+    assert_eq!(
+        shell.platform().action_editor_icon,
+        Some(toolkit::actions::ActionIcon::Builtin(
+            "sparkles".to_string()
+        ))
+    );
+
+    shell.handle(ShellEvent::ActionCreated {
+        name: "Rewrite".to_string(),
+        instruction: "Rewrite the following text formally.".to_string(),
+    });
+
+    assert!(!shell.platform().action_editor_visible);
+    assert!(
+        shell.platform().popup_visible,
+        "the Popup reopens so the new Action can be used"
+    );
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate", "Rewrite"]
+    );
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        text.contains("llm\tbuiltin:sparkles\tRewrite\tRewrite the following text formally."),
+        "{text}"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_restart() {
+    let folder = action_temp_folder("edit-delete");
+    let settings_path = folder.join("settings.conf");
+    let actions_path = folder.join("actions.tsv");
+    let chat = FakeChat::new(FakeAnswer::Reply("One sentence."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A selected paragraph.".to_string());
+    let mut shell = action_shell(platform, chat.clone(), settings_path.clone());
+
+    shell.handle(ShellEvent::Settings);
+    assert_eq!(
+        shell.platform().actions_shown,
+        toolkit::actions::shipped_actions()
+    );
+
+    shell.handle(ShellEvent::ActionInstructionEdited {
+        index: 1,
+        instruction: "Summarize in one sentence.".to_string(),
+    });
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(text.contains("Summarize in one sentence."), "{text}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+    let calls = chat.calls();
+    assert!(
+        calls
+            .last()
+            .expect("a call")
+            .2
+            .contains("Summarize in one sentence."),
+        "the edited instruction is used without a restart: {:?}",
+        calls.last().unwrap().2
+    );
+
+    shell.handle(ShellEvent::ActionRemoved(0));
+
+    let shown = &shell.platform().actions_shown;
+    assert_eq!(
+        shown.len(),
+        2,
+        "a built-in Action is removable like a user Action"
+    );
+    assert_eq!(shown[0].name, "Summarize");
+    assert_eq!(shown[0].instruction, "Summarize in one sentence.");
+    assert_eq!(shown[1].name, "Translate");
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        !text.contains("Listen"),
+        "the deletion is persisted: {text}"
+    );
+    assert!(text.contains("Summarize in one sentence."), "{text}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+
+    let mut restarted_platform = FakePlatform::new();
+    restarted_platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut restarted = action_shell(
+        restarted_platform,
+        FakeChat::new(FakeAnswer::Reply("Still edited.")),
+        settings_path,
+    );
+    restarted.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(
+        restarted.platform().popup_actions,
+        ["Summarize", "Translate"],
+        "the edited and pruned list survives a restart"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
+    let folder = action_temp_folder("settings-dismiss");
+    let settings_path = folder.join("settings.conf");
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path,
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::Settings);
+    assert!(
+        !shell.platform().popup_visible,
+        "Settings and the Popup are separate surfaces"
+    );
+
+    shell.handle(ShellEvent::ActionRemoved(0));
+    assert!(
+        !shell.platform().popup_visible,
+        "removing an Action never re-opens a stale Popup"
+    );
+    assert_eq!(shell.platform().actions_shown.len(), 2);
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn listen_stays_a_placeholder_and_never_calls_the_llm() {
+    let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the Popup closes on Listen"
+    );
+    assert!(
+        !shell.platform().result_visible,
+        "Listen is still the ticket 06 placeholder"
+    );
+    assert!(chat.calls().is_empty(), "Listen is not an LLM Action");
 }
