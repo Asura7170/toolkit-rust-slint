@@ -51,6 +51,13 @@ struct FakePlatform {
     action_editor_errors: Vec<String>,
     actions_shown: Vec<toolkit::actions::Action>,
     picked_svg: Option<PathBuf>,
+    loupe_visible: bool,
+    loupe_positions: Vec<Point>,
+    loupe_readout: bool,
+    picker: bool,
+    click: Option<Point>,
+    pixel: (u8, u8, u8),
+    dragging: bool,
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
@@ -120,6 +127,13 @@ impl FakePlatform {
             action_editor_errors: Vec::new(),
             actions_shown: Vec::new(),
             picked_svg: None,
+            loupe_visible: false,
+            loupe_positions: Vec::new(),
+            loupe_readout: false,
+            picker: false,
+            click: None,
+            pixel: (0, 0, 0),
+            dragging: false,
             result_visible: false,
             result_text: None,
             result_can_replace: false,
@@ -241,6 +255,31 @@ impl ShellPlatform for FakePlatform {
 
     fn popup_visible(&self) -> bool {
         self.popup_visible
+    }
+
+    fn show_loupe(&mut self, at: Point, readout: bool) {
+        self.loupe_visible = true;
+        self.loupe_positions.push(at);
+        self.loupe_readout = readout;
+    }
+
+    fn hide_loupe(&mut self) {
+        self.loupe_visible = false;
+    }
+
+    fn set_picker(&mut self, active: bool) {
+        self.picker = active;
+        if !active {
+            self.click = None;
+        }
+    }
+
+    fn take_pick_click(&mut self) -> Option<Point> {
+        self.click.take()
+    }
+
+    fn pick_pixel(&self, _point: Point) -> Option<(u8, u8, u8)> {
+        Some(self.pixel)
     }
 
     fn show_result(&mut self, text: &str, can_replace: bool) {
@@ -421,6 +460,10 @@ impl SelectionProbe for FakePlatform {
 
     fn cursor(&self) -> Point {
         self.cursor
+    }
+
+    fn dragging(&self) -> bool {
+        self.dragging
     }
 }
 
@@ -1530,12 +1573,14 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         selection_mode: "Ctrl+Shift+F5".to_string(),
         selected_text: "Alt+Win+1".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
+        loupe: "Ctrl+Shift+F7".to_string(),
     });
 
     let expected = Hotkeys {
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
         selected_text: Chord::parse("Alt+Win+1").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
+        loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
     };
     assert_eq!(shell.platform().hotkeys.as_ref(), Some(&expected));
     assert_eq!(Settings::load(&path).hotkeys, expected);
@@ -1544,6 +1589,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         selection_mode: "Q".to_string(),
         selected_text: "Ctrl+Alt+W".to_string(),
         capture: "Ctrl+Alt+X".to_string(),
+        loupe: "Ctrl+Alt+L".to_string(),
     });
     assert_eq!(
         shell.platform().hotkeys.as_ref(),
@@ -2373,4 +2419,142 @@ fn listen_stays_a_placeholder_and_never_calls_the_llm() {
         "Listen is still the ticket 06 placeholder"
     );
     assert!(chat.calls().is_empty(), "Listen is not an LLM Action");
+}
+
+#[test]
+fn dragging_over_selectable_text_shows_the_loupe_at_the_cursor() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Some selectable text".to_string());
+    platform.dragging = true;
+    platform.cursor = Point { x: 240, y: 180 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.poll();
+
+    assert!(
+        shell.platform().loupe_visible,
+        "the Loupe follows a text drag"
+    );
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 240, y: 180 })
+    );
+
+    shell.platform_mut().cursor = Point { x: 310, y: 205 };
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 310, y: 205 }),
+        "the magnified view follows the cursor"
+    );
+}
+
+#[test]
+fn dragging_files_or_in_a_game_shows_no_loupe() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::NoSelection;
+    platform.cursor = Point { x: 240, y: 180 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.poll();
+    assert!(
+        !shell.platform().loupe_visible,
+        "Selection mode armed but no drag yet"
+    );
+
+    shell.platform_mut().dragging = true;
+    shell.poll();
+    assert!(
+        !shell.platform().loupe_visible,
+        "a file or game drag has no selectable text"
+    );
+}
+
+#[test]
+fn the_loupe_hotkey_toggles_the_loupe_and_escape_turns_it_off() {
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 100, y: 200 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    assert!(shell.platform().loupe_visible, "the hotkey turns it on");
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 100, y: 200 })
+    );
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    assert!(
+        !shell.platform().loupe_visible,
+        "the same hotkey turns it off"
+    );
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    assert!(shell.platform().loupe_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().loupe_visible, "Escape turns it off");
+}
+
+#[test]
+fn picking_a_color_copies_the_pixel_hex_and_hides_the_loupe() {
+    let mut platform = FakePlatform::new();
+    platform.pixel = (0x12, 0x34, 0x56);
+    platform.cursor = Point { x: 500, y: 500 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    assert_eq!(
+        shell.platform().rows[0].title,
+        "Pick a color from the screen"
+    );
+    assert_eq!(shell.platform().rows[0].action, RowAction::PickColor);
+
+    shell.handle(ShellEvent::Activate(0));
+    shell.poll();
+
+    assert!(shell.platform().picker, "the color picker is armed");
+    assert!(
+        shell.platform().loupe_visible,
+        "the picker reuses the magnified area"
+    );
+    assert!(
+        shell.platform().loupe_readout,
+        "the crosshair readout is shown"
+    );
+    assert!(!shell.platform().bar_visible, "the Bar closes to pick");
+
+    shell.platform_mut().click = Some(Point { x: 700, y: 420 });
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().copied,
+        ["#123456"],
+        "the exact pixel HEX is copied"
+    );
+    assert!(!shell.platform().loupe_visible);
+    assert!(!shell.platform().picker);
+}
+
+#[test]
+fn escape_cancels_color_picking_without_copying() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+    shell.poll();
+    assert!(shell.platform().picker);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+
+    assert!(shell.platform().copied.is_empty(), "Escape copies nothing");
+    assert!(!shell.platform().picker);
+    assert!(!shell.platform().loupe_visible);
 }
