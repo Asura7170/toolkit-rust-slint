@@ -1,5 +1,5 @@
-use crate::calculator;
 use crate::settings::Keywords;
+use crate::{calculator, colors, emoji, timer};
 
 /// A typed Bar mode, reached by its keyword followed by a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,7 +29,11 @@ pub enum RowKind {
 pub enum RowAction {
     /// Copies the text to the Clipboard and keeps the Bar open.
     Copy(String),
-    /// Not wired yet; tickets 03, 04 and 05 plug in the real action.
+    /// Inserts the text into the foreground app, or copies it if that fails.
+    Insert(String),
+    /// Starts a Timer for the given number of seconds.
+    StartTimer(u64),
+    /// Not wired yet; tickets 03 and 04 plug in the real action.
     Stub,
 }
 
@@ -40,6 +44,8 @@ pub struct Row {
     pub title: String,
     pub subtitle: String,
     pub action: RowAction,
+    /// The color a Color row shows as a swatch.
+    pub swatch: Option<(u8, u8, u8)>,
 }
 
 impl Row {
@@ -49,18 +55,34 @@ impl Row {
             title: title.into(),
             subtitle: subtitle.to_string(),
             action,
+            swatch: None,
         }
+    }
+
+    pub fn with_swatch(mut self, rgb: (u8, u8, u8)) -> Self {
+        self.swatch = Some(rgb);
+        self
     }
 }
 
-/// A pluggable source of Bar rows. The real program, Favorite, color, emoji and
-/// LLM sources arrive in tickets 03, 04 and 05; the seam already ranks them.
+/// A pluggable source of Bar rows. The real program and Favorite sources
+/// arrive in tickets 03 and 04; the seam already ranks them.
 pub trait ResultProvider {
+    /// The typed Bar mode this provider answers, if any.
+    fn mode(&self) -> Option<Mode> {
+        None
+    }
+
     /// The row this provider wants to lead with, or `None`.
     fn leading(&self, query: &str) -> Option<Row>;
 
     /// Further matching rows, already ranked by the provider.
     fn matches(&self, _query: &str) -> Vec<Row> {
+        Vec::new()
+    }
+
+    /// Rows while this provider's mode is active; global results are suppressed.
+    fn mode_rows(&self, _query: &str) -> Vec<Row> {
         Vec::new()
     }
 }
@@ -91,55 +113,118 @@ impl ResultProvider for Favorites {
     }
 }
 
-/// Color detection hook (ticket 05): hex values only for now.
-pub struct ColorHex;
+/// Color lookup: hex values lead globally; the Color mode also finds names.
+pub struct Colors;
 
-impl ResultProvider for ColorHex {
+impl ResultProvider for Colors {
+    fn mode(&self) -> Option<Mode> {
+        Some(Mode::Color)
+    }
+
     fn leading(&self, query: &str) -> Option<Row> {
-        let query = query.trim();
-        is_hex_color(query).then(|| Row::new(RowKind::Color, query, "Color", RowAction::Stub))
+        let hex = colors::normalize_hex(query)?;
+        Some(color_row(&hex, &hex, "Copy HEX"))
+    }
+
+    fn mode_rows(&self, query: &str) -> Vec<Row> {
+        colors::search(query, 8)
+            .into_iter()
+            .map(|hit| {
+                let subtitle = if hit.name == hit.hex {
+                    "Copy HEX".to_string()
+                } else {
+                    format!("{}  Copy HEX", hit.hex)
+                };
+                color_row(&hit.name, &hit.hex, &subtitle)
+            })
+            .collect()
     }
 }
 
-/// Duration detection hook (ticket 05): `90s`, `5m` and `5h` lead as a Timer row.
+fn color_row(title: &str, hex: &str, subtitle: &str) -> Row {
+    let mut row = Row::new(
+        RowKind::Color,
+        title,
+        subtitle,
+        RowAction::Copy(hex.to_string()),
+    );
+    if let Some(rgb) = colors::rgb(hex) {
+        row = row.with_swatch(rgb);
+    }
+    row
+}
+
+/// Timer durations such as `90s`, `5m`, `5h` or `1h30m`.
 pub struct Durations;
 
 impl ResultProvider for Durations {
-    fn leading(&self, query: &str) -> Option<Row> {
-        parse_duration_seconds(query)
-            .map(|_| Row::new(RowKind::Duration, query.trim(), "Timer", RowAction::Stub))
+    fn mode(&self) -> Option<Mode> {
+        Some(Mode::Timer)
     }
+
+    fn leading(&self, query: &str) -> Option<Row> {
+        duration_row(query)
+    }
+
+    fn mode_rows(&self, query: &str) -> Vec<Row> {
+        duration_row(query).into_iter().collect()
+    }
+}
+
+fn duration_row(query: &str) -> Option<Row> {
+    let seconds = timer::parse_duration_seconds(query)?;
+    Some(Row::new(
+        RowKind::Duration,
+        query.trim(),
+        "Start Timer",
+        RowAction::StartTimer(seconds),
+    ))
 }
 
 /// Calculator result, evaluated in place with no code execution.
 pub struct Calculator;
 
 impl ResultProvider for Calculator {
+    fn mode(&self) -> Option<Mode> {
+        Some(Mode::Calculator)
+    }
+
     fn leading(&self, query: &str) -> Option<Row> {
         if !calculator::is_expression(query) {
             return None;
         }
         calculator_row(query)
     }
-}
 
-/// Emoji name hook (ticket 05): the bundled dataset will provide the names.
-#[derive(Clone, Debug, Default)]
-pub struct EmojiNames {
-    pub names: Vec<String>,
-}
-
-impl ResultProvider for EmojiNames {
-    fn leading(&self, query: &str) -> Option<Row> {
-        let query = query.trim();
-        if query.is_empty() {
-            return None;
-        }
-        self.names
-            .iter()
-            .any(|name| name.eq_ignore_ascii_case(query))
-            .then(|| Row::new(RowKind::Emoji, query, "Emoji", RowAction::Stub))
+    fn mode_rows(&self, query: &str) -> Vec<Row> {
+        calculator_row(query).into_iter().collect()
     }
+}
+
+/// Emoji and symbol lookup from the bundled English table.
+pub struct Emojis;
+
+impl ResultProvider for Emojis {
+    fn mode(&self) -> Option<Mode> {
+        Some(Mode::Emoji)
+    }
+
+    fn leading(&self, query: &str) -> Option<Row> {
+        emoji::exact(query).map(emoji_row)
+    }
+
+    fn mode_rows(&self, query: &str) -> Vec<Row> {
+        emoji::search(query, 8).into_iter().map(emoji_row).collect()
+    }
+}
+
+fn emoji_row(emoji: &'static emoji::Emoji) -> Row {
+    Row::new(
+        RowKind::Emoji,
+        emoji.glyph,
+        emoji.name,
+        RowAction::Insert(emoji.glyph.to_string()),
+    )
 }
 
 /// The routing decision for one typed query.
@@ -165,10 +250,10 @@ impl Router {
             vec![
                 Box::new(Programs::default()),
                 Box::new(Favorites::default()),
-                Box::new(ColorHex),
+                Box::new(Colors),
                 Box::new(Durations),
                 Box::new(Calculator),
-                Box::new(EmojiNames::default()),
+                Box::new(Emojis),
             ],
         )
     }
@@ -190,11 +275,12 @@ impl Router {
 
     pub fn route(&self, query: &str) -> Routed {
         if let Some((mode, rest)) = self.active_mode(query) {
-            let rows = match mode {
-                Mode::Calculator => calculator_row(rest.trim()).into_iter().collect(),
-                // Later tickets wire these modes' own results.
-                _ => Vec::new(),
-            };
+            let rows = self
+                .providers
+                .iter()
+                .filter(|provider| provider.mode() == Some(mode))
+                .flat_map(|provider| provider.mode_rows(rest.trim()))
+                .collect();
             return Routed {
                 mode: Some(mode),
                 rows,
@@ -271,37 +357,9 @@ fn name_prefix(names: &[String], query: &str) -> Option<String> {
         .cloned()
 }
 
-/// `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`.
-pub fn is_hex_color(query: &str) -> bool {
-    let Some(digits) = query.trim().strip_prefix('#') else {
-        return false;
-    };
-    matches!(digits.len(), 3 | 4 | 6 | 8) && digits.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-/// Parses `90s`, `5m` (minutes) and `5h` into whole seconds.
-pub fn parse_duration_seconds(query: &str) -> Option<u64> {
-    let query = query.trim().to_ascii_lowercase();
-    let unit = query.chars().last()?;
-    let amount = &query[..query.len() - unit.len_utf8()];
-    let multiplier = match unit {
-        's' => 1.0,
-        'm' => 60.0,
-        'h' => 3600.0,
-        _ => return None,
-    };
-    let amount: f64 = amount.parse().ok()?;
-    if !amount.is_finite() || amount <= 0.0 {
-        return None;
-    }
-    let seconds = (amount * multiplier).round();
-    (seconds >= 1.0 && seconds <= u64::MAX as f64).then_some(seconds as u64)
-}
 #[cfg(test)]
 mod tests {
-    use super::{
-        EmojiNames, Favorites, Mode, Programs, ResultProvider, Router, RowAction, RowKind,
-    };
+    use super::{Favorites, Mode, Programs, ResultProvider, Router, RowAction, RowKind};
     use crate::settings::Keywords;
 
     fn default_router() -> Router {
@@ -389,15 +447,26 @@ mod tests {
 
         assert_eq!(routed.rows[0].kind, RowKind::Color);
         assert_eq!(routed.rows[0].title, "#3b82f6");
+        assert_eq!(
+            routed.rows[0].action,
+            RowAction::Copy("#3b82f6".to_string())
+        );
+        assert_eq!(routed.rows[0].swatch, Some((0x3b, 0x82, 0xf6)));
         assert_eq!(routed.rows[1].kind, RowKind::AskAi);
     }
 
     #[test]
     fn a_duration_leads() {
-        for query in ["5m", "5h", "90s"] {
+        for (query, seconds) in [("5m", 300), ("5h", 18_000), ("90s", 90)] {
             let routed = default_router().route(query);
             assert_eq!(routed.rows[0].kind, RowKind::Duration, "{query}");
             assert_eq!(routed.rows[0].title, query);
+            assert_eq!(
+                routed.rows[0].action,
+                RowAction::StartTimer(seconds),
+                "{query}"
+            );
+            assert_eq!(routed.rows[0].subtitle, "Start Timer");
         }
     }
 
@@ -420,41 +489,92 @@ mod tests {
     }
 
     #[test]
-    fn an_emoji_name_leads_when_the_dataset_knows_it() {
-        let router = Router::with_providers(
-            Keywords::default(),
-            vec![Box::new(EmojiNames {
-                names: vec!["heart".to_string()],
-            })],
-        );
-
-        let routed = router.route("heart");
+    fn an_exact_emoji_name_leads_before_ask_ai() {
+        let routed = default_router().route("red heart");
 
         assert_eq!(routed.rows[0].kind, RowKind::Emoji);
+        assert_eq!(routed.rows[0].title, "❤️");
+        assert_eq!(routed.rows[0].subtitle, "red heart");
+        assert_eq!(routed.rows[0].action, RowAction::Insert("❤️".to_string()));
         assert_eq!(routed.rows[1].kind, RowKind::AskAi);
     }
 
     #[test]
     fn a_mode_with_no_query_shows_no_rows_and_no_global_mixing() {
-        let routed = default_router().route("1 ");
+        let router = default_router();
 
-        assert_eq!(routed.mode, Some(Mode::Calculator));
-        assert!(routed.rows.is_empty());
+        for (query, mode) in [
+            ("1 ", Mode::Calculator),
+            ("e ", Mode::Emoji),
+            ("c ", Mode::Color),
+            ("t ", Mode::Timer),
+        ] {
+            let routed = router.route(query);
+            assert_eq!(routed.mode, Some(mode), "{query}");
+            assert!(routed.rows.is_empty(), "{query}");
+        }
     }
 
     #[test]
-    fn a_non_calculator_mode_suppresses_global_results() {
-        let router = Router::with_providers(
-            Keywords::default(),
-            vec![Box::new(EmojiNames {
-                names: vec!["heart".to_string()],
-            })],
-        );
-
-        let routed = router.route("e heart");
+    fn an_active_mode_shows_only_its_own_rows() {
+        let routed = default_router().route("e heart");
 
         assert_eq!(routed.mode, Some(Mode::Emoji));
-        assert!(routed.rows.is_empty());
+        assert_eq!(routed.rows[0].kind, RowKind::Emoji);
+        assert!(routed
+            .rows
+            .iter()
+            .all(|row| row.kind == RowKind::Emoji && row.kind != RowKind::AskAi));
+        assert!(!routed.rows.iter().any(|row| row.kind == RowKind::AskAi));
+    }
+
+    #[test]
+    fn color_mode_finds_names_with_a_swatch() {
+        let routed = default_router().route("c light blue");
+
+        assert_eq!(routed.mode, Some(Mode::Color));
+        assert_eq!(routed.rows[0].kind, RowKind::Color);
+        assert_eq!(routed.rows[0].title, "lightblue");
+        assert_eq!(routed.rows[0].subtitle, "#add8e6  Copy HEX");
+        assert_eq!(
+            routed.rows[0].action,
+            RowAction::Copy("#add8e6".to_string())
+        );
+        assert_eq!(routed.rows[0].swatch, Some((0xad, 0xd8, 0xe6)));
+    }
+
+    #[test]
+    fn color_mode_finds_and_normalizes_hex() {
+        let routed = default_router().route("c #3B8");
+
+        assert_eq!(routed.mode, Some(Mode::Color));
+        assert_eq!(routed.rows[0].title, "#33bb88");
+        assert_eq!(
+            routed.rows[0].action,
+            RowAction::Copy("#33bb88".to_string())
+        );
+    }
+
+    #[test]
+    fn emoji_mode_searches_names_and_symbols() {
+        let routed = default_router().route("e heart");
+        assert_eq!(routed.rows[0].title, "❤️");
+        assert_eq!(routed.rows[0].subtitle, "red heart");
+        assert_eq!(routed.rows[0].action, RowAction::Insert("❤️".to_string()));
+
+        let arrows = default_router().route("e arrow right");
+        assert!(arrows.rows.iter().any(|row| row.title == "→"));
+        assert!(arrows.rows.iter().all(|row| row.kind == RowKind::Emoji));
+    }
+
+    #[test]
+    fn timer_mode_parses_the_rest_of_the_query() {
+        let routed = default_router().route("t 1h30m");
+
+        assert_eq!(routed.mode, Some(Mode::Timer));
+        assert_eq!(routed.rows[0].kind, RowKind::Duration);
+        assert_eq!(routed.rows[0].title, "1h30m");
+        assert_eq!(routed.rows[0].action, RowAction::StartTimer(5_400));
     }
 
     #[test]

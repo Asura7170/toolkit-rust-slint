@@ -21,6 +21,9 @@ struct FakePlatform {
     rows: Vec<Row>,
     selected: usize,
     copied: Vec<String>,
+    inserted: Vec<String>,
+    insertion_works: bool,
+    alerts: Vec<String>,
 }
 
 impl FakePlatform {
@@ -44,6 +47,9 @@ impl FakePlatform {
             rows: Vec::new(),
             selected: 0,
             copied: Vec::new(),
+            inserted: Vec::new(),
+            insertion_works: true,
+            alerts: Vec::new(),
         }
     }
 
@@ -112,6 +118,18 @@ impl ShellPlatform for FakePlatform {
 
     fn copy_text(&mut self, text: &str) {
         self.copied.push(text.to_string());
+    }
+
+    fn insert_text(&mut self, text: &str) -> bool {
+        if !self.insertion_works {
+            return false;
+        }
+        self.inserted.push(text.to_string());
+        true
+    }
+
+    fn show_timer_alert(&mut self, message: &str) {
+        self.alerts.push(message.to_string());
     }
 
     fn work_area(&self) -> WorkArea {
@@ -343,6 +361,64 @@ fn typing_an_expression_shows_the_result_and_enter_copies_it_without_hiding_the_
 
     assert_eq!(shell.platform().copied, ["4"]);
     assert!(shell.bar_visible(), "Enter does not hide the Bar");
+}
+
+#[test]
+fn enter_on_an_emoji_inserts_it_into_the_foreground_app() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::QueryEdited("e thumbs up".to_string()));
+
+    assert_eq!(
+        shell.platform().rows[0].action,
+        RowAction::Insert("👍".to_string())
+    );
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(shell.platform().inserted, ["👍"]);
+    assert!(
+        shell.platform().copied.is_empty(),
+        "a successful insertion does not copy"
+    );
+}
+
+#[test]
+fn a_failed_emoji_insertion_falls_back_to_the_clipboard() {
+    let mut platform = FakePlatform::new();
+    platform.insertion_works = false;
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::QueryEdited("e thumbs up".to_string()));
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert!(shell.platform().inserted.is_empty());
+    assert_eq!(shell.platform().copied, ["👍"]);
+}
+
+#[test]
+fn selecting_a_color_copies_hex_only() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::QueryEdited("c light blue".to_string()));
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(shell.platform().copied, ["#add8e6"]);
+}
+
+#[test]
+fn a_timer_alerts_once_when_it_expires() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::QueryEdited("t 90s".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+
+    shell.tick(Instant::now());
+    assert!(shell.platform().alerts.is_empty(), "not expired yet");
+
+    shell.tick(Instant::now() + Duration::from_secs(91));
+    assert_eq!(shell.platform().alerts, ["Timer finished"]);
+
+    shell.tick(Instant::now() + Duration::from_secs(200));
+    assert_eq!(shell.platform().alerts.len(), 1, "the alert fires once");
 }
 
 #[test]

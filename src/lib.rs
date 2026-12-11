@@ -1,14 +1,18 @@
 slint::include_modules!();
 
 pub mod calculator;
+pub mod colors;
 pub mod desktop;
+pub mod emoji;
 pub mod llm;
 pub mod routing;
 pub mod settings;
+pub mod timer;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::Instant;
 
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use routing::{Router, Row, RowAction, RowKind};
@@ -61,6 +65,10 @@ pub trait ShellPlatform {
     fn display_results(&mut self, rows: &[Row], selected: usize);
     /// Copies the text to the Clipboard.
     fn copy_text(&mut self, text: &str);
+    /// Inserts text into the foreground app; false when the platform cannot.
+    fn insert_text(&mut self, text: &str) -> bool;
+    /// Shows an on-screen alert when a Timer finishes.
+    fn show_timer_alert(&mut self, message: &str);
     fn show_settings(&mut self, settings: &settings::Settings);
     fn show_llm_status(&mut self, text: &str);
     fn hide_settings(&mut self);
@@ -109,6 +117,7 @@ pub struct Shell<P: ShellPlatform> {
     settings: settings::Settings,
     settings_path: Option<PathBuf>,
     rows: Vec<Row>,
+    timer: Option<crate::timer::Countdown>,
     last_query: String,
     api_key: Option<String>,
     client: Arc<dyn ChatClient>,
@@ -146,6 +155,7 @@ impl<P: ShellPlatform> Shell<P> {
             settings,
             settings_path,
             rows: Vec::new(),
+            timer: None,
             last_query: String::new(),
             api_key: llm.api_key,
             client: llm.client,
@@ -189,6 +199,14 @@ impl<P: ShellPlatform> Shell<P> {
                 if let Some(row) = self.rows.get(index) {
                     match &row.action {
                         RowAction::Copy(text) => self.platform.copy_text(text),
+                        RowAction::Insert(text) => {
+                            if !self.platform.insert_text(text) {
+                                self.platform.copy_text(text);
+                            }
+                        }
+                        RowAction::StartTimer(seconds) => {
+                            self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
+                        }
                         RowAction::Stub => {
                             if row.kind == RowKind::AskAi {
                                 self.ask_ai();
@@ -277,6 +295,14 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.show_llm_status(&status);
             }
             ShellEvent::Quit => self.platform.quit(),
+        }
+    }
+
+    /// Advances the resident clock; a finished Timer alerts once.
+    pub fn tick(&mut self, now: Instant) {
+        if self.timer.is_some_and(|countdown| countdown.expired(now)) {
+            self.timer = None;
+            self.platform.show_timer_alert("Timer finished");
         }
     }
 
