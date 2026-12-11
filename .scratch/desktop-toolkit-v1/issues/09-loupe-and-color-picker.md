@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Selection Popup with Actions on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Dragging over selectable text shows the magnified Loupe following the cursor; dragging files or in a game shows none
-- [ ] The standalone hotkey toggles the 3x Loupe; Escape and the same hotkey both turn it off
-- [ ] Clicking during color picking copies the exact HEX of the pixel under the cursor
-- [ ] The Loupe never magnifies the toolkit's own windows
-- [ ] Known limitation (fullscreen-exclusive/protected content may render black) is documented in Settings
+- [x] Dragging over selectable text shows the magnified Loupe following the cursor; dragging files or in a game shows none
+- [x] The standalone hotkey toggles the 3x Loupe; Escape and the same hotkey both turn it off
+- [x] Clicking during color picking copies the exact HEX of the pixel under the cursor
+- [x] The Loupe never magnifies the toolkit's own windows
+- [x] Known limitation (fullscreen-exclusive/protected content may render black) is documented in Settings
