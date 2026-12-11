@@ -21,6 +21,7 @@ export struct KeywordSet {
 export struct HotkeySet {
     selection-mode: string,
     selected-text: string,
+    capture: string,
     loupe: string,
 }
 
@@ -40,6 +41,7 @@ export struct PopupEntry {
     icon-key: string,
     icon-image: image,
     has-svg: bool,
+    enabled: bool,
 }
 
 export struct ActionEntry {
@@ -115,12 +117,14 @@ component ActionButton inherits Rectangle {
     in property <string> icon-key;
     in property <image> icon-image;
     in property <bool> has-svg;
+    in property <bool> enabled: true;
 
     callback clicked();
 
     min-width: 104px;
     height: 48px;
     border-radius: 8px;
+    opacity: root.enabled ? 1 : 0.4;
     background: touch.has-hover ? #2a2f3a : #232833;
     forward-focus: focus-scope;
     accessible-role: button;
@@ -150,6 +154,8 @@ component ActionButton inherits Rectangle {
     }
 
     touch := TouchArea {
+        enabled: root.enabled;
+
         clicked => {
             root.clicked();
         }
@@ -160,7 +166,7 @@ component ActionButton inherits Rectangle {
         height: 0;
 
         key-pressed(event) => {
-            if event.text == Key.Space || event.text == Key.Return {
+            if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
                 root.clicked();
                 accept
             } else {
@@ -363,9 +369,14 @@ export component Settings inherits Window {
     in-out property <string> capture-keyword: "x";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
+    in-out property <string> capture-hotkey: "Ctrl+Alt+X";
     in-out property <string> loupe-hotkey: "Ctrl+Shift+L";
     in-out property <bool> sequence-enabled: true;
     in-out property <float> sequence-window: 300;
+    in-out property <string> ocr-active: "small (bundled)";
+    in-out property <bool> ocr-tiny-available: false;
+    in-out property <bool> ocr-medium-available: false;
+    in-out property <string> ocr-status;
     in-out property <string> llm-endpoint;
     in-out property <string> llm-model;
     in-out property <string> llm-api-key;
@@ -381,6 +392,8 @@ export component Settings inherits Window {
 
     callback keywords-edited(KeywordSet);
     callback hotkeys-edited(HotkeySet);
+    callback ocr-model-chosen(string);
+    callback ocr-download-requested(string);
     callback sequences-edited(bool, int);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
@@ -611,6 +624,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
+                                capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                             });
                         }
@@ -635,6 +649,32 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
+                                capture: root.capture-hotkey,
+                                loupe: root.loupe-hotkey,
+                            });
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Capture";
+                        color: #4a4f59;
+                        font-size: 14px;
+                        width: 150px;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.capture-hotkey;
+                        horizontal-stretch: 1;
+                        edited(text) => {
+                            root.hotkeys-edited({
+                                selection-mode: root.selection-hotkey,
+                                selected-text: root.selected-text-hotkey,
+                                capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                             });
                         }
@@ -980,6 +1020,78 @@ export component Settings inherits Window {
             }
 
             Text {
+                text: "OCR";
+                color: #1b1e24;
+                font-size: 15px;
+            }
+
+            Text {
+                text: "Capture text is read with PP-OCRv6. The small model is bundled; tiny and medium download from the upstream registry and are verified with SHA-256.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "Active model: " + root.ocr-active;
+                color: #1b1e24;
+                font-size: 14px;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Button {
+                    text: "Use small";
+                    clicked => {
+                        root.ocr-model-chosen("small");
+                    }
+                }
+
+                Button {
+                    text: "Download tiny";
+                    clicked => {
+                        root.ocr-download-requested("tiny");
+                    }
+                }
+
+                Button {
+                    text: "Use tiny";
+                    enabled: root.ocr-tiny-available;
+                    clicked => {
+                        root.ocr-model-chosen("tiny");
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Button {
+                    text: "Download medium";
+                    clicked => {
+                        root.ocr-download-requested("medium");
+                    }
+                }
+
+                Button {
+                    text: "Use medium";
+                    enabled: root.ocr-medium-available;
+                    clicked => {
+                        root.ocr-model-chosen("medium");
+                    }
+                }
+            }
+
+            Text {
+                text: root.ocr-status;
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+                visible: root.ocr-status != "";
+            }
+
+            Text {
                 text: "LLM";
                 color: #1b1e24;
                 font-size: 15px;
@@ -1127,7 +1239,7 @@ export component TimerAlert inherits Window {
 
 export component Popup inherits Window {
     title: "Popup";
-    width: 24px + (root.actions.length + 1) * 112px;
+    width: 24px + (root.actions.length + (root.new-action ? 1 : 0)) * 112px;
     height: 72px;
     no-frame: true;
     always-on-top: true;
@@ -1135,6 +1247,7 @@ export component Popup inherits Window {
     forward-focus: key-scope;
 
     in property <[PopupEntry]> actions;
+    in property <bool> new-action: true;
 
     callback action-chosen(int);
     callback new-action-requested();
@@ -1160,12 +1273,14 @@ export component Popup inherits Window {
                 icon-key: action.icon-key;
                 icon-image: action.icon-image;
                 has-svg: action.has-svg;
+                enabled: action.enabled;
+
                 clicked => {
                     root.action-chosen(index);
                 }
             }
 
-            Button {
+            if root.new-action : Button {
                 text: "New Action";
                 clicked => {
                     root.new-action-requested();
@@ -1359,6 +1474,125 @@ export component ActionEditor inherits Window {
                     clicked => {
                         root.saved(root.action-name, root.action-instruction);
                     }
+                }
+            }
+        }
+    }
+}
+
+export component CaptureOverlay inherits Window {
+    title: "Capture";
+    no-frame: true;
+    always-on-top: true;
+    background: #000000;
+    forward-focus: key-scope;
+
+    in property <image> screenshot;
+    in-out property <length> start-x: 0px;
+    in-out property <length> start-y: 0px;
+    in-out property <length> end-x: 0px;
+    in-out property <length> end-y: 0px;
+    in-out property <bool> selecting: false;
+
+    callback completed(length, length, length, length);
+    callback cancelled();
+
+    property <length> left: root.start-x < root.end-x ? root.start-x : root.end-x;
+    property <length> top: root.start-y < root.end-y ? root.start-y : root.end-y;
+    property <length> right: root.start-x > root.end-x ? root.start-x : root.end-x;
+    property <length> bottom: root.start-y > root.end-y ? root.start-y : root.end-y;
+
+    Image {
+        source: root.screenshot;
+        width: parent.width;
+        height: parent.height;
+        image-fit: fill;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.top;
+        background: #00000099;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: root.bottom;
+        width: parent.width;
+        height: parent.height - root.bottom;
+        background: #00000099;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: root.top;
+        width: root.left;
+        height: root.bottom - root.top;
+        background: #00000099;
+    }
+
+    Rectangle {
+        x: root.right;
+        y: root.top;
+        width: parent.width - root.right;
+        height: root.bottom - root.top;
+        background: #00000099;
+    }
+
+    if root.selecting : Rectangle {
+        x: root.left;
+        y: root.top;
+        width: root.right - root.left;
+        height: root.bottom - root.top;
+        border-color: #4da3ff;
+        border-width: 2px;
+    }
+
+    Rectangle {
+        x: (parent.width - hint.width) / 2;
+        y: 18px;
+        width: hint.width + 24px;
+        height: 34px;
+        border-radius: 6px;
+        background: #15171ccc;
+
+        hint := Text {
+            x: 12px;
+            y: 7px;
+            text: "Drag to delimit a Capture. Escape cancels.";
+            color: #e6e9ef;
+            font-size: 14px;
+        }
+    }
+
+    key-scope := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.cancelled();
+                accept
+            } else {
+                reject
+            }
+        }
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if event.button == PointerEventButton.left {
+                if event.kind == PointerEventKind.down {
+                    root.start-x = self.pressed-x;
+                    root.start-y = self.pressed-y;
+                    root.end-x = self.pressed-x;
+                    root.end-y = self.pressed-y;
+                    root.selecting = true;
+                } else if event.kind == PointerEventKind.move && root.selecting {
+                    root.end-x = self.mouse-x;
+                    root.end-y = self.mouse-y;
+                } else if event.kind == PointerEventKind.up && root.selecting {
+                    root.selecting = false;
+                    root.completed(root.start-x, root.start-y, self.mouse-x, self.mouse-y);
                 }
             }
         }
