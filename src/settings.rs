@@ -1,6 +1,8 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::llm::LlmConfig;
+
 /// The Bar mode keywords. Each is matched exactly as the first token followed
 /// by a space; an empty keyword disables its mode.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,6 +68,7 @@ impl Keywords {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub keywords: Keywords,
+    pub llm: LlmConfig,
 }
 
 impl Settings {
@@ -82,6 +85,8 @@ impl Settings {
                 "clipboard" => &mut settings.keywords.clipboard,
                 "timer" => &mut settings.keywords.timer,
                 "capture" => &mut settings.keywords.capture,
+                "endpoint" => &mut settings.llm.endpoint,
+                "model" => &mut settings.llm.model,
                 _ => continue,
             };
             let value = value.trim();
@@ -95,13 +100,15 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nendpoint={}\nmodel={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
             keywords.clipboard,
             keywords.timer,
             keywords.capture,
+            self.llm.endpoint,
+            self.llm.model,
         )
     }
 
@@ -160,6 +167,7 @@ mod tests {
                 calculator: "calc".to_string(),
                 ..Keywords::default()
             },
+            ..Settings::default()
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
@@ -210,11 +218,36 @@ mod tests {
                 timer: "countdown".to_string(),
                 ..Keywords::default()
             },
+            ..Settings::default()
         };
 
         settings.save(&path).expect("settings save");
         assert_eq!(Settings::load(&path), settings);
 
         fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn llm_endpoint_and_model_round_trip_through_the_settings_text() {
+        let settings = Settings {
+            llm: super::LlmConfig {
+                endpoint: "http://127.0.0.1:8080/v1".to_string(),
+                model: "test-model".to_string(),
+            },
+            ..Settings::default()
+        };
+
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn an_api_key_line_is_never_written_nor_read() {
+        let settings =
+            Settings::from_text("endpoint=https://example.com/v1\nmodel=test\napi_key=sk-secret\n");
+
+        assert_eq!(settings.llm.endpoint, "https://example.com/v1");
+        assert_eq!(settings.llm.model, "test");
+        assert!(!settings.to_text().contains("sk-secret"));
+        assert!(!settings.to_text().contains("api_key"));
     }
 }
