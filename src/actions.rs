@@ -23,7 +23,7 @@ pub enum ActionIcon {
     Svg(PathBuf),
 }
 
-/// Listen is a placeholder until the speech ticket; it never calls the LLM.
+/// Listen speaks the selected text directly; it never calls the LLM.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ActionKind {
     Llm,

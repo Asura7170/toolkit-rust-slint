@@ -1,4 +1,4 @@
-import { Button, CheckBox, LineEdit, ListView, ScrollView, Slider, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, ScrollView, Slider, VerticalBox } from "std-widgets.slint";
 
 export struct ResultRow {
     title: string,
@@ -370,6 +370,10 @@ export component Settings inherits Window {
     in-out property <string> llm-model;
     in-out property <string> llm-api-key;
     in-out property <string> llm-status;
+    in-out property <int> speech-provider-index: 0;
+    in-out property <[string]> speech-voices: [];
+    in-out property <int> speech-voice-index: 0;
+    in-out property <string> speech-status: "";
     in-out property <[FavoriteEntry]> favorites: [];
     in-out property <string> favorite-name: "";
     in-out property <string> favorite-target: "";
@@ -384,6 +388,9 @@ export component Settings inherits Window {
     callback favorite-removed(int);
     callback action-instruction-edited(int, string);
     callback action-removed(int);
+    callback speech-provider-selected(int);
+    callback speech-voice-selected(int);
+    callback speech-voices-requested();
 
     ScrollView {
         VerticalBox {
@@ -729,6 +736,83 @@ export component Settings inherits Window {
                             loupe: root.loupe-hotkey,
                         });
                     }
+                }
+            }
+
+            Text {
+                text: "Speech";
+                color: #1b1e24;
+                font-size: 15px;
+            }
+
+            Text {
+                text: "Listen reads Action results aloud. The selected provider speaks first; the other is the fallback.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: "Provider";
+                        color: #4a4f59;
+                        font-size: 14px;
+                    }
+
+                    ComboBox {
+                        model: ["Microsoft SAPI", "Online (Edge)"];
+                        current-index <=> root.speech-provider-index;
+                        selected(value) => {
+                            root.speech-provider-selected(root.speech-provider-index);
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    horizontal-stretch: 1;
+
+                    Text {
+                        text: "Voice";
+                        color: #4a4f59;
+                        font-size: 14px;
+                    }
+
+                    ComboBox {
+                        model: root.speech-voices;
+                        current-index <=> root.speech-voice-index;
+                        enabled: root.speech-voices.length > 0;
+                        selected(value) => {
+                            root.speech-voice-selected(root.speech-voice-index);
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Button {
+                    text: "Refresh voices";
+                    clicked => {
+                        root.speech-voices-requested();
+                    }
+                }
+
+                Text {
+                    text: root.speech-status;
+                    color: #4a4f59;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                    visible: root.speech-status != "";
+                    horizontal-stretch: 1;
                 }
             }
 
@@ -1292,6 +1376,7 @@ export component ResultWindow inherits Window {
     in property <string> status;
 
     callback copy-requested();
+    callback listen-requested();
     callback replace-requested();
 
     VerticalBox {
@@ -1328,7 +1413,10 @@ export component ResultWindow inherits Window {
 
             Button {
                 text: "Listen";
-                enabled: false;
+                enabled: root.result-text != "";
+                clicked => {
+                    root.listen-requested();
+                }
             }
 
             if root.can-replace : Button {
