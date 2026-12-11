@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Bar query routing and calculator mode.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Saving Settings persists URL and model visibly and the API key only in the OS credential store (never in the settings file)
 - [ ] Test reports success against a fake local endpoint and distinguishes unreachable-endpoint from rejected-key failures
