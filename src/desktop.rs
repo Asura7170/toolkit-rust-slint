@@ -695,7 +695,17 @@ fn primary_work_area() -> WorkArea {
 
 #[cfg(test)]
 mod tests {
+    use crate::routing::IconSource;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;
+
+    #[test]
+    fn a_system_library_yields_a_visible_icon() {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let path = std::path::PathBuf::from(windir).join("System32\\shell32.dll");
+        let image = super::shell_icon(&IconSource::File(path)).expect("a shell icon");
+
+        assert!(image.size().width > 0 && image.size().height > 0);
+    }
 
     #[test]
     fn a_non_bmp_glyph_becomes_two_unicode_code_units() {
