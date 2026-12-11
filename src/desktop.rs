@@ -45,13 +45,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
+use crate::double_chord;
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::library::{DownloadCandidate, Favorite};
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
-use crate::settings::{Keywords, Settings as SettingsData};
+use crate::settings::{Keywords, Sequences, Settings as SettingsData};
+use crate::win_double_chord::SequenceHook;
 use crate::win_selection::WindowsSelection;
 use crate::{
     ActionEditor, ActionEntry, Bar, FavoriteEntry, Popup, PopupEntry, ResultRow, ResultWindow,
@@ -78,6 +80,8 @@ pub struct Desktop {
     icons: HashMap<IconSource, slint::Image>,
     registered_hotkeys: Vec<HotKey>,
     hotkey_ids: Option<HotkeyIds>,
+    sequence_hook: Option<SequenceHook>,
+    fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     previous_foreground: Option<HWND>,
 }
 
@@ -109,6 +113,8 @@ impl Desktop {
             icons: HashMap::new(),
             registered_hotkeys: Vec::new(),
             hotkey_ids: None,
+            sequence_hook: None,
+            fallback_hotkey: None,
             previous_foreground: None,
         })
     }
@@ -200,6 +206,12 @@ impl Desktop {
             }
             EventResult::Propagate
         });
+
+        let weak = shell.clone();
+        self.settings
+            .on_sequences_edited(move |enabled, window_ms| {
+                dispatch(&weak, ShellEvent::SequencesChanged { enabled, window_ms });
+            });
 
         let weak = shell.clone();
         self.settings.on_hotkeys_edited(move |hotkeys| {
@@ -442,6 +454,13 @@ impl ShellPlatform for Desktop {
     }
 
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
+        if self
+            .fallback_hotkey
+            .as_ref()
+            .is_some_and(|(_, hotkey)| hotkey.id() == id)
+        {
+            return Some(ShellEvent::DoubleChordHotkey);
+        }
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
@@ -452,6 +471,43 @@ impl ShellPlatform for Desktop {
         } else {
             None
         }
+    }
+
+    fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
+        self.sequence_hook = None;
+        if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
+            let _ = manager.unregister_all(&[hotkey]);
+        }
+
+        if sequences.enabled {
+            let binding = double_chord::binding_for(&sequences.chord, sequences.window_ms)
+                .ok_or_else(|| {
+                    format!(
+                        "{} is not a supported sequence key",
+                        sequences.chord.to_text()
+                    )
+                })?;
+            self.sequence_hook = Some(SequenceHook::install(binding)?);
+        } else {
+            let manager =
+                GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
+            let hotkey = chord_hotkey(&sequences.chord)
+                .ok_or_else(|| format!("{} is not a supported key", sequences.chord.to_text()))?;
+            manager.register(hotkey).map_err(|error| {
+                format!(
+                    "{} single-chord fallback: {error}",
+                    sequences.chord.to_text()
+                )
+            })?;
+            self.fallback_hotkey = Some((manager, hotkey));
+        }
+        Ok(())
+    }
+
+    fn take_sequence_fired(&mut self) -> bool {
+        self.sequence_hook
+            .as_mut()
+            .is_some_and(SequenceHook::take_fired)
     }
 
     fn set_selection_mode(&mut self, active: bool) {
@@ -661,6 +717,10 @@ impl ShellPlatform for Desktop {
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings
             .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
+        self.settings
+            .set_sequence_enabled(settings.sequences.enabled);
+        self.settings
+            .set_sequence_window(f32::from(settings.sequences.window_ms));
         self.settings
             .set_llm_endpoint(settings.llm.endpoint.as_str().into());
         self.settings

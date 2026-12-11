@@ -1,4 +1,4 @@
-import { Button, LineEdit, ListView, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ListView, ScrollView, Slider, VerticalBox } from "std-widgets.slint";
 
 export struct ResultRow {
     title: string,
@@ -362,6 +362,8 @@ export component Settings inherits Window {
     in-out property <string> capture-keyword: "x";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
+    in-out property <bool> sequence-enabled: true;
+    in-out property <float> sequence-window: 300;
     in-out property <string> llm-endpoint;
     in-out property <string> llm-model;
     in-out property <string> llm-api-key;
@@ -373,6 +375,7 @@ export component Settings inherits Window {
 
     callback keywords-edited(KeywordSet);
     callback hotkeys-edited(HotkeySet);
+    callback sequences-edited(bool, int);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
     callback favorite-added(string, string);

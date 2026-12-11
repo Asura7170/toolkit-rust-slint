@@ -22,6 +22,9 @@ struct FakePlatform {
     work_area: WorkArea,
     hotkey_error: Option<String>,
     hotkey_registered: bool,
+    sequences: Option<toolkit::settings::Sequences>,
+    sequence_error: Option<String>,
+    sequence_fired: bool,
     quit_requested: bool,
     rows: Vec<Row>,
     selected: usize,
@@ -82,6 +85,9 @@ impl FakePlatform {
             },
             hotkey_error: None,
             hotkey_registered: false,
+            sequences: None,
+            sequence_error: None,
+            sequence_fired: false,
             quit_requested: false,
             rows: Vec::new(),
             selected: 0,
@@ -150,6 +156,18 @@ impl ShellPlatform for FakePlatform {
 
     fn shell_event_for_hotkey(&self, _id: u32) -> Option<ShellEvent> {
         None
+    }
+
+    fn set_sequences(&mut self, sequences: &toolkit::settings::Sequences) -> Result<(), String> {
+        if let Some(error) = &self.sequence_error {
+            return Err(error.clone());
+        }
+        self.sequences = Some(sequences.clone());
+        Ok(())
+    }
+
+    fn take_sequence_fired(&mut self) -> bool {
+        std::mem::take(&mut self.sequence_fired)
     }
 
     fn set_selection_mode(&mut self, active: bool) {
