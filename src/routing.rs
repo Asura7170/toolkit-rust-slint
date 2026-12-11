@@ -1,4 +1,9 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
 use crate::calculator;
+use crate::library::{Library, LibraryProvider};
 use crate::settings::Keywords;
 
 /// A typed Bar mode, reached by its keyword followed by a space.
@@ -19,9 +24,28 @@ pub enum RowKind {
     Calculator,
     Program,
     Favorite,
+    Download,
     Color,
     Duration,
     Emoji,
+}
+
+/// Where opening a Bar row leads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LaunchTarget {
+    /// A program, shortcut or downloaded file opened through the shell.
+    Path(PathBuf),
+    /// A website opened in the default browser.
+    Url(String),
+    /// A packaged app launched through its Application User Model ID.
+    AppId(String),
+}
+
+/// Where to extract a row icon from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IconSource {
+    File(PathBuf),
+    AppId(String),
 }
 
 /// What Enter does on a row.
@@ -29,7 +53,9 @@ pub enum RowKind {
 pub enum RowAction {
     /// Copies the text to the Clipboard and keeps the Bar open.
     Copy(String),
-    /// Not wired yet; tickets 03, 04 and 05 plug in the real action.
+    /// Opens the target, records it in Recents and hides the Bar.
+    Open(LaunchTarget),
+    /// Not wired yet; tickets 04 and 05 plug in the real action.
     Stub,
 }
 
@@ -40,6 +66,7 @@ pub struct Row {
     pub title: String,
     pub subtitle: String,
     pub action: RowAction,
+    pub icon: Option<IconSource>,
 }
 
 impl Row {
@@ -49,6 +76,7 @@ impl Row {
             title: title.into(),
             subtitle: subtitle.to_string(),
             action,
+            icon: None,
         }
     }
 }
@@ -61,6 +89,11 @@ pub trait ResultProvider {
 
     /// Further matching rows, already ranked by the provider.
     fn matches(&self, _query: &str) -> Vec<Row> {
+        Vec::new()
+    }
+
+    /// Rows the empty Bar lists before anything is typed.
+    fn idle(&self) -> Vec<Row> {
         Vec::new()
     }
 }
@@ -180,6 +213,20 @@ impl Router {
         }
     }
 
+    /// The resident Router: the real inventory plus the pure providers.
+    pub fn with_library(keywords: Keywords, library: Rc<RefCell<Library>>) -> Self {
+        Self::with_providers(
+            keywords,
+            vec![
+                Box::new(LibraryProvider(library)),
+                Box::new(ColorHex),
+                Box::new(Durations),
+                Box::new(Calculator),
+                Box::new(EmojiNames::default()),
+            ],
+        )
+    }
+
     pub fn set_keywords(&mut self, keywords: Keywords) {
         self.keywords = keywords;
     }
@@ -203,6 +250,20 @@ impl Router {
         }
 
         let query = query.trim();
+        if query.is_empty() {
+            let mut rows: Vec<Row> = self
+                .providers
+                .iter()
+                .flat_map(|provider| provider.idle())
+                .collect();
+            rows.push(ask_ai_row());
+            return Routed {
+                mode: None,
+                rows,
+                selected: 0,
+            };
+        }
+
         let mut rows = Vec::new();
         if let Some(row) = self
             .providers
@@ -211,12 +272,7 @@ impl Router {
         {
             rows.push(row);
         }
-        rows.push(Row::new(
-            RowKind::AskAi,
-            "Ask AI",
-            "Ask the assistant",
-            RowAction::Stub,
-        ));
+        rows.push(ask_ai_row());
         for provider in &self.providers {
             rows.extend(provider.matches(query));
         }
@@ -248,6 +304,15 @@ impl Router {
                 .map(|rest| (mode, rest))
         })
     }
+}
+
+fn ask_ai_row() -> Row {
+    Row::new(
+        RowKind::AskAi,
+        "Ask AI",
+        "Ask the assistant",
+        RowAction::Stub,
+    )
 }
 
 fn calculator_row(query: &str) -> Option<Row> {

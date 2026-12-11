@@ -20,6 +20,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let receiver = GlobalHotKeyEvent::receiver().clone();
     let weak = Rc::downgrade(&shell);
+    let mut ticks = 0u32;
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
@@ -30,6 +31,13 @@ fn main() -> Result<(), slint::PlatformError> {
                     if let Some(shell) = weak.upgrade() {
                         shell.borrow_mut().handle(ShellEvent::Hotkey);
                     }
+                }
+            }
+            ticks += 1;
+            if ticks >= 40 {
+                ticks = 0;
+                if let Some(shell) = weak.upgrade() {
+                    shell.borrow_mut().handle(ShellEvent::Tick);
                 }
             }
         },

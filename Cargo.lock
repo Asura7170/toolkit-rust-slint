@@ -4173,6 +4173,7 @@ dependencies = [
  "global-hotkey",
  "slint",
  "slint-build",
+ "windows",
  "windows-sys 0.59.0",
 ]
 
