@@ -24,6 +24,11 @@ export struct LlmSetup {
     api-key: string,
 }
 
+export struct FavoriteEntry {
+    name: string,
+    target: string,
+}
+
 export component Bar inherits Window {
     title: "Bar";
     width: 580px;
@@ -162,7 +167,7 @@ export component Bar inherits Window {
 export component Settings inherits Window {
     title: "Settings";
     width: 480px;
-    height: 620px;
+    height: 880px;
     background: #f7f7f8;
 
     in-out property <string> calculator-keyword: "1";
@@ -175,10 +180,15 @@ export component Settings inherits Window {
     in-out property <string> llm-model;
     in-out property <string> llm-api-key;
     in-out property <string> llm-status;
+    in-out property <[FavoriteEntry]> favorites: [];
+    in-out property <string> favorite-name: "";
+    in-out property <string> favorite-target: "";
 
     callback keywords-edited(KeywordSet);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
+    callback favorite-added(string, string);
+    callback favorite-removed(int);
 
     VerticalBox {
         padding: 24px;
@@ -359,6 +369,102 @@ export component Settings inherits Window {
                             timer: root.timer-keyword,
                             capture: root.capture-keyword,
                         });
+                    }
+                }
+            }
+        }
+
+        Text {
+            text: "Favorites";
+            color: #1b1e24;
+            font-size: 15px;
+        }
+
+        Text {
+            text: "Save a website or program, then type its name in the Bar.";
+            color: #4a4f59;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Name";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.favorite-name;
+                    placeholder-text: "e.g. YouTube";
+                    horizontal-stretch: 1;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Target";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.favorite-target;
+                    placeholder-text: "https://example.com or C:\\path\\app.exe";
+                    horizontal-stretch: 1;
+                }
+            }
+
+            Button {
+                text: "Add Favorite";
+                clicked => {
+                    root.favorite-added(root.favorite-name, root.favorite-target);
+                }
+            }
+
+            if root.favorites.length > 0 : ListView {
+                height: min(root.favorites.length, 4) * 44px;
+
+                for favorite[index] in root.favorites : HorizontalLayout {
+                    height: 44px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 1px;
+                        horizontal-stretch: 1;
+
+                        Text {
+                            text: favorite.name;
+                            color: #1b1e24;
+                            font-size: 14px;
+                            overflow: elide;
+                        }
+
+                        Text {
+                            text: favorite.target;
+                            color: #8b93a1;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+
+                    Button {
+                        text: "Remove";
+                        clicked => {
+                            root.favorite-removed(index);
+                        }
                     }
                 }
             }
