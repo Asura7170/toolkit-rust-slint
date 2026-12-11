@@ -21,6 +21,7 @@ export struct KeywordSet {
 export struct HotkeySet {
     selection-mode: string,
     selected-text: string,
+    loupe: string,
 }
 
 export struct LlmSetup {
@@ -351,7 +352,7 @@ export component Bar inherits Window {
 export component Settings inherits Window {
     title: "Settings";
     width: 480px;
-    height: 1000px;
+    height: 1120px;
     background: #f7f7f8;
 
     in-out property <string> calculator-keyword: "1";
@@ -362,6 +363,7 @@ export component Settings inherits Window {
     in-out property <string> capture-keyword: "x";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
+    in-out property <string> loupe-hotkey: "Ctrl+Shift+L";
     in-out property <bool> sequence-enabled: true;
     in-out property <float> sequence-window: 300;
     in-out property <string> llm-endpoint;
@@ -609,6 +611,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
+                                loupe: root.loupe-hotkey,
                             });
                         }
                     }
@@ -632,6 +635,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
+                                loupe: root.loupe-hotkey,
                             });
                         }
                     }
@@ -696,6 +700,43 @@ export component Settings inherits Window {
                 color: #4a4f59;
                 font-size: 12px;
                 wrap: word-wrap;
+            }
+
+            Text {
+                text: "Loupe";
+                color: #1b1e24;
+                font-size: 15px;
+            }
+
+            Text {
+                text: "The Loupe magnifies the screen around the cursor at 3x. It never magnifies the toolkit's own windows. Protected or fullscreen-exclusive content can show black.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Toggle";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.loupe-hotkey;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.hotkeys-edited({
+                            selection-mode: root.selection-hotkey,
+                            selected-text: root.selected-text-hotkey,
+                            loupe: root.loupe-hotkey,
+                        });
+                    }
+                }
             }
 
             Text {
@@ -1422,6 +1463,70 @@ export component Tray inherits SystemTrayIcon {
             title: "Quit";
             activated => {
                 root.quit-requested();
+            }
+        }
+    }
+}
+
+export component Loupe inherits Window {
+    title: "Loupe";
+    width: 147px;
+    height: 147px;
+    no-frame: true;
+    always-on-top: true;
+    background: #15171c;
+
+    in property <image> frame;
+    in property <string> readout;
+    in property <bool> readout-visible;
+
+    VerticalLayout {
+        padding: 12px;
+
+        Rectangle {
+            width: 123px;
+            height: 123px;
+
+            Image {
+                source: root.frame;
+                width: 100%;
+                height: 100%;
+                image-fit: fill;
+            }
+
+            // The crosshair marks the pixel the readout and the pick sample.
+            Rectangle {
+                x: 61px;
+                y: 0;
+                width: 1px;
+                height: 123px;
+                background: #66ffffff;
+            }
+
+            Rectangle {
+                x: 0;
+                y: 61px;
+                width: 123px;
+                height: 1px;
+                background: #66ffffff;
+            }
+
+            if root.readout-visible : Rectangle {
+                y: 99px;
+                width: 123px;
+                height: 24px;
+                background: #15171c;
+            }
+
+            if root.readout-visible : Text {
+                y: 99px;
+                width: 123px;
+                height: 24px;
+                text: root.readout;
+                color: #ffffff;
+                font-size: 14px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
             }
         }
     }

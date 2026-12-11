@@ -135,6 +135,12 @@ impl Settings {
                     settings.speech.online_voice = value.to_string();
                     continue;
                 }
+                "loupe_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.loupe = chord;
+                    }
+                    continue;
+                }
                 "popup_sequence_enabled" => {
                     if let Ok(enabled) = value.parse::<bool>() {
                         settings.sequences.enabled = enabled;
@@ -171,7 +177,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -180,6 +186,7 @@ impl Settings {
             keywords.capture,
             self.hotkeys.selection_mode.to_text(),
             self.hotkeys.selected_text.to_text(),
+            self.hotkeys.loupe.to_text(),
             self.sequences.enabled,
             self.sequences.window_ms,
             self.llm.endpoint,
@@ -311,6 +318,7 @@ mod tests {
             hotkeys: crate::hotkeys::Hotkeys {
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
+                loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
             },
             ..Settings::default()
         };
@@ -348,6 +356,28 @@ mod tests {
             settings.hotkeys,
             Settings::default().hotkeys,
             "an invalid chord never replaces the default"
+        );
+    }
+
+    #[test]
+    fn the_loupe_hotkey_round_trips_and_defaults_to_ctrl_shift_l() {
+        let settings = Settings {
+            hotkeys: crate::hotkeys::Hotkeys {
+                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
+                selected_text: crate::hotkeys::Chord::parse("Ctrl+Alt+W").expect("chord"),
+                loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
+            },
+            ..Settings::default()
+        };
+
+        let text = settings.to_text();
+        assert!(text.contains("loupe_hotkey=Ctrl+Shift+F7"), "{text}");
+        assert_eq!(Settings::from_text(&text), settings);
+        assert!(
+            Settings::default()
+                .to_text()
+                .contains("loupe_hotkey=Ctrl+Shift+L"),
+            "the standalone Loupe starts at Ctrl+Shift+L"
         );
     }
 

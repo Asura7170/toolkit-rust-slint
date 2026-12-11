@@ -79,12 +79,13 @@ fn normalize_key(token: &str) -> Option<String> {
     (1..=12).contains(&number).then_some(token)
 }
 
-/// The two hotkeys introduced with the Popup. The Bar hotkey stays Alt+Space
-/// until the configurable-hotkeys ticket; these live in Settings now.
+/// The global hotkeys for the two Popup paths and the standalone Loupe.
+/// The Bar hotkey stays Alt+Space until the configurable-hotkeys ticket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hotkeys {
     pub selection_mode: Chord,
     pub selected_text: Chord,
+    pub loupe: Chord,
 }
 
 impl Default for Hotkeys {
@@ -92,6 +93,7 @@ impl Default for Hotkeys {
         Self {
             selection_mode: chord(true, true, false, false, "Q"),
             selected_text: chord(true, true, false, false, "W"),
+            loupe: chord(true, false, true, false, "L"),
         }
     }
 }
@@ -184,8 +186,16 @@ mod tests {
         let hotkeys = Hotkeys::default();
         assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
         assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
-        assert_ne!(hotkeys.selection_mode.to_text(), "Alt+Space");
-        assert_ne!(hotkeys.selected_text.to_text(), "Alt+Space");
+        assert_eq!(hotkeys.loupe.to_text(), "Ctrl+Shift+L");
+        for chord in [
+            &hotkeys.selection_mode,
+            &hotkeys.selected_text,
+            &hotkeys.loupe,
+        ] {
+            assert_ne!(chord.to_text(), "Alt+Space");
+        }
         assert_ne!(hotkeys.selection_mode, hotkeys.selected_text);
+        assert_ne!(hotkeys.selection_mode, hotkeys.loupe);
+        assert_ne!(hotkeys.selected_text, hotkeys.loupe);
     }
 }
