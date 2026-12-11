@@ -74,21 +74,62 @@ static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static RELEASED: AtomicBool = AtomicBool::new(false);
 static RELEASE_X: AtomicI32 = AtomicI32::new(0);
 static RELEASE_Y: AtomicI32 = AtomicI32::new(0);
+static PICKER: AtomicBool = AtomicBool::new(false);
+static PICKED: AtomicBool = AtomicBool::new(false);
+static PICK_X: AtomicI32 = AtomicI32::new(0);
+static PICK_Y: AtomicI32 = AtomicI32::new(0);
 
 /// The real Windows SelectionProbe, owned by the Desktop adapter.
 pub struct WindowsSelection {
     mouse_hook: Option<windows_sys::Win32::UI::WindowsAndMessaging::HHOOK>,
+    selection_mode: bool,
+    picker: bool,
 }
 
 impl WindowsSelection {
     pub fn new() -> Self {
-        Self { mouse_hook: None }
+        Self {
+            mouse_hook: None,
+            selection_mode: false,
+            picker: false,
+        }
     }
 
     /// Installs or removes the low-level mouse hook used while Selection mode
     /// is armed. The Slint event loop pumps the messages the hook needs.
     pub fn set_mode(&mut self, active: bool) {
-        if active {
+        self.selection_mode = active;
+        if !active {
+            DRAGGING.store(false, Ordering::Release);
+        }
+        self.sync_hook();
+    }
+
+    /// The color picker needs the same low-level hook to know where the click
+    /// landed, without taking the click away from the app underneath.
+    pub fn set_picker(&mut self, active: bool) {
+        self.picker = active;
+        PICKER.store(active, Ordering::Release);
+        if !active {
+            PICKED.store(false, Ordering::Release);
+        }
+        self.sync_hook();
+    }
+
+    pub fn take_pick_click(&mut self) -> Option<Point> {
+        if PICKED.swap(false, Ordering::AcqRel) {
+            Some(Point {
+                x: PICK_X.load(Ordering::Acquire),
+                y: PICK_Y.load(Ordering::Acquire),
+            })
+        } else {
+            None
+        }
+    }
+
+    fn sync_hook(&mut self) {
+        let wanted = self.selection_mode || self.picker;
+        if wanted {
             if self.mouse_hook.is_some() {
                 return;
             }
@@ -253,6 +294,10 @@ impl SelectionProbe for WindowsSelection {
             y: point.y,
         }
     }
+
+    fn dragging(&self) -> bool {
+        DRAGGING.load(Ordering::Acquire)
+    }
 }
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -263,13 +308,20 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             DOWN_X.store(info.pt.x, Ordering::Release);
             DOWN_Y.store(info.pt.y, Ordering::Release);
             DRAGGING.store(true, Ordering::Release);
-        } else if message == WM_LBUTTONUP && DRAGGING.swap(false, Ordering::AcqRel) {
-            let moved = (info.pt.x - DOWN_X.load(Ordering::Acquire)).abs()
-                + (info.pt.y - DOWN_Y.load(Ordering::Acquire)).abs();
-            if moved >= 3 {
-                RELEASE_X.store(info.pt.x, Ordering::Release);
-                RELEASE_Y.store(info.pt.y, Ordering::Release);
-                RELEASED.store(true, Ordering::Release);
+        } else if message == WM_LBUTTONUP {
+            if DRAGGING.swap(false, Ordering::AcqRel) {
+                let moved = (info.pt.x - DOWN_X.load(Ordering::Acquire)).abs()
+                    + (info.pt.y - DOWN_Y.load(Ordering::Acquire)).abs();
+                if moved >= 3 {
+                    RELEASE_X.store(info.pt.x, Ordering::Release);
+                    RELEASE_Y.store(info.pt.y, Ordering::Release);
+                    RELEASED.store(true, Ordering::Release);
+                }
+            }
+            if PICKER.load(Ordering::Acquire) {
+                PICK_X.store(info.pt.x, Ordering::Release);
+                PICK_Y.store(info.pt.y, Ordering::Release);
+                PICKED.store(true, Ordering::Release);
             }
         }
     }

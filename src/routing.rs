@@ -59,6 +59,8 @@ pub enum RowAction {
     Insert(String),
     /// Starts a Timer for the given number of seconds.
     StartTimer(u64),
+    /// Starts the color picker: click copies the pixel HEX.
+    PickColor,
     /// Not wired yet; ticket 04 plugs in the real action.
     Stub,
 }
@@ -161,17 +163,24 @@ impl ResultProvider for Colors {
     }
 
     fn mode_rows(&self, query: &str) -> Vec<Row> {
-        colors::search(query, 8)
-            .into_iter()
-            .map(|hit| {
-                let subtitle = if hit.name == hit.hex {
-                    "Copy HEX".to_string()
-                } else {
-                    format!("{}  Copy HEX", hit.hex)
-                };
-                color_row(&hit.name, &hit.hex, &subtitle)
-            })
-            .collect()
+        let mut rows = Vec::new();
+        if query.trim().is_empty() {
+            rows.push(Row::new(
+                RowKind::Color,
+                "Pick a color from the screen",
+                "Click copies HEX",
+                RowAction::PickColor,
+            ));
+        }
+        rows.extend(colors::search(query, 8).into_iter().map(|hit| {
+            let subtitle = if hit.name == hit.hex {
+                "Copy HEX".to_string()
+            } else {
+                format!("{}  Copy HEX", hit.hex)
+            };
+            color_row(&hit.name, &hit.hex, &subtitle)
+        }));
+        rows
     }
 }
 
@@ -566,19 +575,24 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_with_no_query_shows_no_rows_and_no_global_mixing() {
+    fn a_mode_with_no_query_shows_only_its_own_rows() {
         let router = default_router();
 
         for (query, mode) in [
             ("1 ", Mode::Calculator),
             ("e ", Mode::Emoji),
-            ("c ", Mode::Color),
             ("t ", Mode::Timer),
         ] {
             let routed = router.route(query);
             assert_eq!(routed.mode, Some(mode), "{query}");
             assert!(routed.rows.is_empty(), "{query}");
         }
+
+        let color = router.route("c ");
+        assert_eq!(color.mode, Some(Mode::Color));
+        assert_eq!(color.rows.len(), 1, "no global results are mixed in");
+        assert_eq!(color.rows[0].title, "Pick a color from the screen");
+        assert_eq!(color.rows[0].action, RowAction::PickColor);
     }
 
     #[test]

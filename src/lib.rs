@@ -8,6 +8,7 @@ pub mod emoji;
 pub mod hotkeys;
 pub mod library;
 pub mod llm;
+pub mod loupe;
 pub mod programs;
 pub mod routing;
 pub mod selection;
@@ -78,6 +79,14 @@ pub trait ShellPlatform: SelectionProbe {
     fn show_popup(&mut self, actions: &[String], at: Point);
     fn hide_popup(&mut self);
     fn popup_visible(&self) -> bool;
+    /// Shows the Loupe at the point, capturing the screen around the cursor.
+    fn show_loupe(&mut self, at: Point, readout: bool);
+    fn hide_loupe(&mut self);
+    /// Arms the left click the color picker reads.
+    fn set_picker(&mut self, active: bool);
+    fn take_pick_click(&mut self) -> Option<Point>;
+    /// The exact screen pixel at the point; never over the toolkit's own windows.
+    fn pick_pixel(&self, point: Point) -> Option<(u8, u8, u8)>;
     /// Shows the result window; Replace is visible only when `can_replace`.
     fn show_result(&mut self, text: &str, can_replace: bool);
     fn set_result_status(&mut self, text: &str);
@@ -125,6 +134,8 @@ pub enum ShellEvent {
     SelectionModeHotkey,
     /// The selected-text hotkey fired for text already selected in any app.
     SelectedTextHotkey,
+    /// The standalone Loupe hotkey fired.
+    LoupeHotkey,
     /// Escape was pressed inside the Bar or the Popup.
     Escape,
     /// The Bar lost the foreground.
@@ -139,10 +150,11 @@ pub enum ShellEvent {
     Activate(usize),
     /// A keyword was edited in Settings.
     KeywordsChanged(Keywords),
-    /// The two Popup hotkeys were edited in Settings.
+    /// The two Popup hotkeys and the Loupe hotkey were edited in Settings.
     HotkeysChanged {
         selection_mode: String,
         selected_text: String,
+        loupe: String,
     },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
@@ -208,6 +220,10 @@ pub struct Shell<P: ShellPlatform> {
     pending_ask: Option<Receiver<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
     selection_mode: bool,
+    loupe_standalone: bool,
+    color_picker: bool,
+    loupe_probe: Option<Point>,
+    loupe_text: bool,
     pending: Option<PendingSelection>,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
@@ -260,6 +276,10 @@ impl<P: ShellPlatform> Shell<P> {
             pending_ask: None,
             pending_test: None,
             selection_mode: false,
+            loupe_standalone: false,
+            color_picker: false,
+            loupe_probe: None,
+            loupe_text: false,
             pending: None,
             inflight: None,
             actions: actions::shipped_actions(),
@@ -298,7 +318,13 @@ impl<P: ShellPlatform> Shell<P> {
                 let point = self.platform.cursor();
                 self.open_popup_at(point);
             }
+            ShellEvent::LoupeHotkey => self.toggle_standalone_loupe(),
             ShellEvent::Escape => {
+                if self.color_picker {
+                    self.stop_color_picker();
+                } else if self.loupe_standalone {
+                    self.set_standalone_loupe(false);
+                }
                 if self.platform.popup_visible() {
                     self.dismiss_popup();
                 } else if self.platform.bar_visible() {
@@ -350,6 +376,7 @@ impl<P: ShellPlatform> Shell<P> {
                         RowAction::StartTimer(seconds) => {
                             self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
                         }
+                        RowAction::PickColor => self.start_color_picker(),
                         RowAction::Stub => {
                             if row.kind == RowKind::AskAi {
                                 self.ask_ai();
@@ -370,16 +397,20 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::HotkeysChanged {
                 selection_mode,
                 selected_text,
+                loupe,
             } => {
-                let (Some(selection_mode), Some(selected_text)) =
-                    (Chord::parse(&selection_mode), Chord::parse(&selected_text))
-                else {
+                let (Some(selection_mode), Some(selected_text), Some(loupe)) = (
+                    Chord::parse(&selection_mode),
+                    Chord::parse(&selected_text),
+                    Chord::parse(&loupe),
+                ) else {
                     eprintln!("ignored hotkey chords that are not supported");
                     return;
                 };
                 let hotkeys = Hotkeys {
                     selection_mode,
                     selected_text,
+                    loupe,
                 };
                 let previous = self.settings.hotkeys.clone();
                 if let Err(error) = self.platform.register_hotkeys(&hotkeys) {
@@ -597,6 +628,7 @@ impl<P: ShellPlatform> Shell<P> {
                 self.exit_selection_mode();
             }
         }
+        self.refresh_loupe();
     }
 
     /// Reads the selection at the point with the documented passes and opens
@@ -629,8 +661,101 @@ impl<P: ShellPlatform> Shell<P> {
     fn exit_selection_mode(&mut self) {
         if self.selection_mode {
             self.selection_mode = false;
+            self.loupe_probe = None;
             self.platform.set_selection_mode(false);
         }
+    }
+
+    /// The standalone Loupe: fixed 3x following the cursor, dismissed by the
+    /// same hotkey or Escape.
+    fn toggle_standalone_loupe(&mut self) {
+        if self.color_picker {
+            self.stop_color_picker();
+        }
+        self.set_standalone_loupe(!self.loupe_standalone);
+    }
+
+    fn set_standalone_loupe(&mut self, active: bool) {
+        self.loupe_standalone = active;
+        if active {
+            self.exit_selection_mode();
+            let point = self.platform.cursor();
+            self.platform.show_loupe(point, false);
+        } else {
+            self.platform.hide_loupe();
+        }
+    }
+
+    /// The color picker reuses the magnified area with a crosshair readout;
+    /// one click copies the exact pixel HEX and ends the picker.
+    fn start_color_picker(&mut self) {
+        if self.loupe_standalone {
+            self.set_standalone_loupe(false);
+        }
+        self.exit_selection_mode();
+        self.platform.hide_bar();
+        self.query.clear();
+        self.platform.clear_query();
+        self.color_picker = true;
+        self.platform.set_picker(true);
+        let point = self.platform.cursor();
+        self.platform.show_loupe(point, true);
+    }
+
+    fn stop_color_picker(&mut self) {
+        self.color_picker = false;
+        self.platform.set_picker(false);
+        self.platform.hide_loupe();
+    }
+
+    /// Keeps the Loupe in step with the cursor once per poll. In Selection
+    /// mode the text probe runs only when the cursor moved, because UI
+    /// Automation is slower than the 25 ms event-loop tick.
+    fn refresh_loupe(&mut self) {
+        if self.color_picker {
+            if self.platform.escape_pressed() {
+                self.stop_color_picker();
+            } else if let Some(point) = self.platform.take_pick_click() {
+                if let Some(pixel) = self.platform.pick_pixel(point) {
+                    self.platform.copy_text(&loupe::hex(pixel));
+                }
+                self.stop_color_picker();
+            } else {
+                let point = self.platform.cursor();
+                self.platform.show_loupe(point, true);
+            }
+            return;
+        }
+
+        if self.loupe_standalone {
+            if self.platform.escape_pressed() {
+                self.set_standalone_loupe(false);
+            } else {
+                let point = self.platform.cursor();
+                self.platform.show_loupe(point, false);
+            }
+            return;
+        }
+
+        if self.selection_mode && self.platform.dragging() {
+            let point = self.platform.cursor();
+            let moved = match self.loupe_probe {
+                None => true,
+                Some(last) => (last.x - point.x).abs() + (last.y - point.y).abs() >= 6,
+            };
+            if moved {
+                self.loupe_probe = Some(point);
+                self.loupe_text = loupe::text_confirmed(&self.platform.uia_selection(point));
+            }
+            if self.loupe_text {
+                self.platform.show_loupe(point, false);
+            } else {
+                self.platform.hide_loupe();
+            }
+            return;
+        }
+
+        self.platform.hide_loupe();
     }
 
     fn run_action(&mut self, index: usize) {
