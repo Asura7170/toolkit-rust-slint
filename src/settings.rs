@@ -65,12 +65,37 @@ impl Keywords {
     }
 }
 
+/// The Ctrl+C C sequence that opens the Popup on the fresh copy. It is a
+/// double chord on Windows and has a single-chord fallback when disabled.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sequences {
+    pub chord: Chord,
+    pub enabled: bool,
+    pub window_ms: u16,
+}
+
+impl Sequences {
+    pub const MIN_WINDOW_MS: u16 = 200;
+    pub const MAX_WINDOW_MS: u16 = 500;
+}
+
+impl Default for Sequences {
+    fn default() -> Self {
+        Self {
+            chord: Chord::parse("Ctrl+C").expect("the default chord parses"),
+            enabled: true,
+            window_ms: 300,
+        }
+    }
+}
+
 /// The persisted settings, minimal and extensible: one `key=value` line per
 /// setting, unknown keys ignored on load.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Settings {
     pub keywords: Keywords,
     pub hotkeys: Hotkeys,
+    pub sequences: Sequences,
     pub llm: LlmConfig,
     pub ocr_model: OcrModel,
 }
@@ -108,6 +133,19 @@ impl Settings {
                     }
                     continue;
                 }
+                "popup_sequence_enabled" => {
+                    if let Ok(enabled) = value.parse::<bool>() {
+                        settings.sequences.enabled = enabled;
+                    }
+                    continue;
+                }
+                "popup_sequence_window_ms" => {
+                    if let Ok(window_ms) = value.parse::<u16>() {
+                        settings.sequences.window_ms =
+                            window_ms.clamp(Sequences::MIN_WINDOW_MS, Sequences::MAX_WINDOW_MS);
+                    }
+                    continue;
+                }
                 _ => {}
             }
             let target = match key.trim() {
@@ -131,7 +169,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nendpoint={}\nmodel={}\nocr_model={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nocr_model={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -141,6 +179,8 @@ impl Settings {
             self.hotkeys.selection_mode.to_text(),
             self.hotkeys.selected_text.to_text(),
             self.hotkeys.capture.to_text(),
+            self.sequences.enabled,
+            self.sequences.window_ms,
             self.llm.endpoint,
             self.llm.model,
             self.ocr_model.as_str(),
@@ -309,6 +349,51 @@ mod tests {
             Settings::default().hotkeys,
             "an invalid chord never replaces the default"
         );
+    }
+
+    #[test]
+    fn the_popup_sequence_defaults_to_ctrl_c_twice_within_300_ms() {
+        let sequences = super::Sequences::default();
+
+        assert_eq!(sequences.chord.to_text(), "Ctrl+C");
+        assert!(sequences.enabled);
+        assert_eq!(sequences.window_ms, 300);
+    }
+
+    #[test]
+    fn the_sequence_window_round_trips_and_is_clamped_to_200_500_ms() {
+        let settings = Settings {
+            sequences: super::Sequences {
+                enabled: false,
+                window_ms: 500,
+                ..super::Sequences::default()
+            },
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+        assert!(!settings.to_text().contains("Ctrl+C"));
+
+        for (given, expected) in [
+            ("popup_sequence_window_ms=150", 200),
+            ("popup_sequence_window_ms=900", 500),
+            ("popup_sequence_window_ms=350", 350),
+            ("popup_sequence_window_ms=soon", 300),
+        ] {
+            let settings = Settings::from_text(given);
+            assert_eq!(settings.sequences.window_ms, expected, "{given}");
+        }
+    }
+
+    #[test]
+    fn the_sequence_switch_is_persisted_and_read_back() {
+        let settings =
+            Settings::from_text("popup_sequence_enabled=false\npopup_sequence_window_ms=200\n");
+
+        assert!(!settings.sequences.enabled);
+        assert_eq!(settings.sequences.window_ms, 200);
+
+        let settings = Settings::from_text("popup_sequence_enabled=maybe\n");
+        assert!(settings.sequences.enabled, "a bad value keeps the default");
     }
 
     #[test]
