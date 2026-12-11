@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Selection Popup with Actions on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Listen on selected text speaks with the default SAPI voice on Windows, offline
-- [ ] An Online (Natural) voice, when present, is selectable and speaks through the same provider
-- [ ] The online provider lists voices and synthesizes a short sentence with no account configured
-- [ ] Long text is split into chunks and spoken fully; a stalled call times out instead of hanging the UI
-- [ ] With all providers unavailable, Listen shows a notice naming what is missing instead of silence
+- [x] Listen on selected text speaks with the default SAPI voice on Windows, offline
+- [x] An Online (Natural) voice, when present, is selectable and speaks through the same provider
+- [x] The online provider lists voices and synthesizes a short sentence with no account configured
+- [x] Long text is split into chunks and spoken fully; a stalled call times out instead of hanging the UI
+- [x] With all providers unavailable, Listen shows a notice naming what is missing instead of silence
