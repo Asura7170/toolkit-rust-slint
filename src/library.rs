@@ -56,6 +56,25 @@ impl Favorites {
         &self.items
     }
 
+    /// Adds a Favorite unless its name or target is already saved.
+    pub fn add(&mut self, favorite: Favorite) -> bool {
+        if self.items.iter().any(|existing| {
+            existing.name.eq_ignore_ascii_case(&favorite.name) || existing.target == favorite.target
+        }) {
+            return false;
+        }
+        self.items.push(favorite);
+        true
+    }
+
+    pub fn remove(&mut self, index: usize) -> bool {
+        if index >= self.items.len() {
+            return false;
+        }
+        self.items.remove(index);
+        true
+    }
+
     pub fn from_text(text: &str) -> Self {
         let items = text
             .lines()
@@ -300,6 +319,22 @@ impl Library {
 
     pub fn recents(&self) -> &Recents {
         &self.recents
+    }
+
+    pub fn favorites(&self) -> &[Favorite] {
+        self.favorites.items()
+    }
+
+    pub fn add_favorite(&mut self, favorite: Favorite) -> bool {
+        self.favorites.add(favorite)
+    }
+
+    pub fn remove_favorite(&mut self, index: usize) -> bool {
+        self.favorites.remove(index)
+    }
+
+    pub fn save_favorites(&self, path: &Path) -> Result<(), String> {
+        self.favorites.save(path)
     }
 
     pub fn set_programs(&mut self, programs: Vec<Program>) {
@@ -602,6 +637,20 @@ mod tests {
             .idle_rows()
             .iter()
             .all(|row| row.kind != RowKind::Download));
+    }
+
+    #[test]
+    fn favorites_reject_duplicate_names_and_targets_and_remove_by_index() {
+        let mut favorites = Favorites::default();
+        assert!(favorites.add(Favorite::url("YouTube", "https://www.youtube.com")));
+        assert!(!favorites.add(Favorite::url("youtube", "https://other.example")));
+        assert!(!favorites.add(Favorite::url("Other", "https://www.youtube.com")));
+        assert!(favorites.add(Favorite::program("Editor", "C:\\Editor\\editor.exe")));
+
+        assert_eq!(favorites.items().len(), 2);
+        assert!(favorites.remove(0));
+        assert_eq!(favorites.items()[0].name, "Editor");
+        assert!(!favorites.remove(5));
     }
 
     #[test]

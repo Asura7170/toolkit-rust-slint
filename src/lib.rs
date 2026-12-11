@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use library::{Favorites, Library, LibraryItem};
+use library::{Favorite, Favorites, Library, LibraryItem};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
@@ -77,6 +77,8 @@ pub trait ShellPlatform {
     fn insert_text(&mut self, text: &str) -> bool;
     /// Shows an on-screen alert when a Timer finishes.
     fn show_timer_alert(&mut self, message: &str);
+    /// Shows the saved Favorites in Settings.
+    fn show_favorites(&mut self, favorites: &[library::Favorite]);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -112,6 +114,10 @@ pub enum ShellEvent {
     KeywordsChanged(Keywords),
     /// The resident tick: foreground-window tracking and download refreshes.
     Tick,
+    /// A Favorite was added in Settings.
+    FavoriteAdded { name: String, target: String },
+    /// A Favorite was removed in Settings.
+    FavoriteRemoved(usize),
     /// The LLM endpoint, model and key were saved from Settings.
     LlmSaved {
         endpoint: String,
@@ -222,6 +228,7 @@ impl<P: ShellPlatform> Shell<P> {
                     self.platform.hide_bar();
                 }
                 self.platform.show_settings(&self.settings);
+                self.show_favorites();
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
@@ -283,6 +290,30 @@ impl<P: ShellPlatform> Shell<P> {
                 if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
                 {
                     self.display_current();
+                }
+            }
+            ShellEvent::FavoriteAdded { name, target } => {
+                let (name, target) = (name.trim(), target.trim());
+                if name.is_empty() || target.is_empty() {
+                    return;
+                }
+                let target = if target.starts_with("http://") || target.starts_with("https://") {
+                    LaunchTarget::Url(target.to_string())
+                } else {
+                    LaunchTarget::Path(PathBuf::from(target))
+                };
+                let added = self.library.borrow_mut().add_favorite(Favorite {
+                    name: name.to_string(),
+                    target,
+                });
+                if added {
+                    self.favorites_changed();
+                }
+            }
+            ShellEvent::FavoriteRemoved(index) => {
+                let removed = self.library.borrow_mut().remove_favorite(index);
+                if removed {
+                    self.favorites_changed();
                 }
             }
             ShellEvent::LlmSaved {
@@ -358,6 +389,26 @@ impl<P: ShellPlatform> Shell<P> {
     fn refresh_programs(&mut self) {
         let programs = self.platform.refresh_programs();
         self.library.borrow_mut().set_programs(programs);
+    }
+
+    fn show_favorites(&mut self) {
+        let favorites = self.library.borrow().favorites().to_vec();
+        self.platform.show_favorites(&favorites);
+    }
+
+    fn favorites_changed(&mut self) {
+        let Some(settings_path) = &self.settings_path else {
+            self.show_favorites();
+            return;
+        };
+        let path = favorites_path(settings_path);
+        if let Err(error) = self.library.borrow().save_favorites(&path) {
+            eprintln!("could not save the Favorites: {error}");
+        }
+        self.show_favorites();
+        if self.platform.bar_visible() && self.query.is_empty() {
+            self.display_current();
+        }
     }
 
     /// Returns whether new downloads were recorded.
