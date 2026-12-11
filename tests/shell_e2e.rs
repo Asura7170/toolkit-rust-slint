@@ -1861,6 +1861,10 @@ impl SpeechBackend for UnavailableBackend {
     }
 }
 
+fn shell_with_capture_speaker(ocr: Arc<FakeOcr>, speaker: Arc<FakeSpeaker>) -> Shell<FakePlatform> {
+    shell_with_speaker_on(FakePlatform::new(), speaker).with_ocr_engine(ocr)
+}
+
 fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> Shell<FakePlatform> {
     Shell::with_services(
         platform,
@@ -2014,7 +2018,7 @@ fn a_screen_that_cannot_be_captured_reports_its_failure() {
 }
 
 #[test]
-fn a_finished_capture_opens_the_popup_with_listen_disabled() {
+fn a_finished_capture_opens_the_popup_with_listen_enabled() {
     let mut shell = Shell::new(FakePlatform::new());
 
     shell.handle(ShellEvent::CaptureDelimited {
@@ -2029,8 +2033,8 @@ fn a_finished_capture_opens_the_popup_with_listen_disabled() {
     );
     assert_eq!(
         shell.platform().popup_enabled,
-        [true, true, true, false],
-        "Listen waits for ticket 11"
+        [true, true, true, true],
+        "Listen is available once speech exists"
     );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 12, y: 34 }));
 }
@@ -2075,6 +2079,143 @@ fn ocr_reads_the_capture_on_a_background_thread_and_shows_the_text() {
         "the bundled model is the default"
     );
     assert_eq!(calls[0].1, capture, "the exact crop reaches OCR");
+}
+
+#[test]
+fn listen_on_a_capture_reads_it_with_ocr_then_speaks_the_text() {
+    let ocr = FakeOcr::new("Captured line one.\nCaptured line two.");
+    let speaker = FakeSpeaker::speaking();
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_capture_speaker(ocr.clone(), speaker);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(3));
+    poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
+
+    assert!(
+        !shell.platform().result_visible,
+        "a successful Listen needs no result window"
+    );
+    assert_eq!(
+        recorded.lock().expect("spoken").as_slice(),
+        ["Captured line one.\nCaptured line two."]
+    );
+    assert_eq!(ocr.calls().len(), 1, "the Capture is read once");
+}
+
+#[test]
+fn listen_after_ocr_speaks_the_cached_text_without_reading_the_capture_again() {
+    let ocr = FakeOcr::new("Cached Capture text.");
+    let speaker = FakeSpeaker::speaking();
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_capture_speaker(ocr.clone(), speaker);
+    let capture = sample_capture();
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: capture.clone(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Cached Capture text.")
+    });
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture,
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(3));
+    poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
+
+    assert_eq!(
+        recorded.lock().expect("spoken").as_slice(),
+        ["Cached Capture text."]
+    );
+    assert_eq!(
+        ocr.calls().len(),
+        1,
+        "Listen reuses the text OCR already returned"
+    );
+}
+
+#[test]
+fn listen_with_no_text_in_the_capture_shows_the_notice_and_says_nothing() {
+    let ocr = FakeOcr::new("");
+    let speaker = FakeSpeaker::speaking();
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_capture_speaker(ocr, speaker);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(3));
+    poll_until(&mut shell, |platform| platform.result_text.is_some());
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("No text was found in the Capture.")
+    );
+    assert!(shell.platform().result_visible);
+    assert!(
+        recorded.lock().expect("spoken").is_empty(),
+        "nothing is read aloud when OCR found no text"
+    );
+}
+
+#[test]
+fn listen_when_ocr_fails_shows_the_notice_and_says_nothing() {
+    let ocr = FakeOcr::failing(OcrError::Engine("the models are missing".to_string()));
+    let speaker = FakeSpeaker::speaking();
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_capture_speaker(ocr, speaker);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(3));
+    poll_until(&mut shell, |platform| platform.result_text.is_some());
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("OCR could not read the Capture: the models are missing")
+    );
+    assert!(shell.platform().result_visible);
+    assert!(
+        recorded.lock().expect("spoken").is_empty(),
+        "nothing is read aloud when OCR failed"
+    );
+}
+
+#[test]
+fn a_capture_listen_whose_speech_fails_shows_the_notice() {
+    let ocr = FakeOcr::new("Cannot be spoken.");
+    let speaker = Arc::new(FakeSpeaker {
+        spoken: Arc::new(Mutex::new(Vec::new())),
+        failure: Some("Speech is unavailable: no provider could speak.".to_string()),
+        voices: Vec::new(),
+    });
+    let mut shell = shell_with_capture_speaker(ocr, speaker);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(3));
+    poll_until(&mut shell, |platform| platform.result_text.is_some());
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Speech is unavailable: no provider could speak.")
+    );
+    assert!(
+        shell.platform().result_visible,
+        "the notice must be visible"
+    );
 }
 
 #[test]
