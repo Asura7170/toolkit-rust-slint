@@ -3,6 +3,8 @@ import { LineEdit, ListView, VerticalBox } from "std-widgets.slint";
 export struct ResultRow {
     title: string,
     subtitle: string,
+    icon: image,
+    has-icon: bool,
 }
 
 export struct KeywordSet {
@@ -25,6 +27,7 @@ export component Bar inherits Window {
 
     in property <[ResultRow]> rows;
     in-out property <int> selected: 0;
+    in-out property <string> query-text: "";
 
     callback hide-requested();
     callback query-edited(string);
@@ -60,6 +63,7 @@ export component Bar inherits Window {
                     padding-right: 12px;
 
                     query := TextInput {
+                        text <=> root.query-text;
                         font-size: 17px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -96,6 +100,19 @@ export component Bar inherits Window {
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
+                        spacing: 10px;
+
+                        if row.has-icon : VerticalLayout {
+                            width: 24px;
+                            alignment: center;
+
+                            Image {
+                                source: row.icon;
+                                width: 24px;
+                                height: 24px;
+                                image-fit: contain;
+                            }
+                        }
 
                         VerticalLayout {
                             alignment: center;

@@ -1,5 +1,8 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Weak;
+use std::time::UNIX_EPOCH;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
@@ -7,8 +10,27 @@ use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{
     CloseRequestResponse, ComponentHandle, ModelRc, PhysicalPosition, PlatformError, VecModel,
 };
+use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+};
+use windows::Win32::System::Threading::{
+    OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::Shell::{
+    FOLDERID_Downloads, ILFree, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, SHFILEINFOW,
+    SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DestroyIcon, GetForegroundWindow, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO,
+    SW_SHOWNORMAL,
+};
 
+use crate::library::DownloadCandidate;
+use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
+use crate::routing::{IconSource, LaunchTarget};
 use crate::settings::Keywords;
 use crate::{Bar, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, Tray, WorkArea};
 
@@ -18,6 +40,7 @@ pub struct Desktop {
     settings: Settings,
     tray: Tray,
     hotkey_manager: Option<GlobalHotKeyManager>,
+    icons: HashMap<IconSource, slint::Image>,
 }
 
 impl Desktop {
@@ -30,6 +53,7 @@ impl Desktop {
             settings,
             tray,
             hotkey_manager: None,
+            icons: HashMap::new(),
         })
     }
 
@@ -94,6 +118,18 @@ impl Desktop {
             CloseRequestResponse::HideWindow
         });
     }
+
+    fn icon(&mut self, source: Option<&IconSource>) -> slint::Image {
+        let Some(source) = source else {
+            return slint::Image::default();
+        };
+        if let Some(image) = self.icons.get(source) {
+            return image.clone();
+        }
+        let image = shell_icon(source).unwrap_or_default();
+        self.icons.insert(source.clone(), image.clone());
+        image
+    }
 }
 
 fn dispatch(shell: &Weak<RefCell<Shell<Desktop>>>, event: ShellEvent) {
@@ -148,9 +184,15 @@ impl ShellPlatform for Desktop {
     fn display_results(&mut self, rows: &[RoutedRow], selected: usize) {
         let rows: Vec<ResultRow> = rows
             .iter()
-            .map(|row| ResultRow {
-                title: row.title.as_str().into(),
-                subtitle: row.subtitle.as_str().into(),
+            .map(|row| {
+                let icon = self.icon(row.icon.as_ref());
+                let has_icon = icon.size().width > 0;
+                ResultRow {
+                    title: row.title.as_str().into(),
+                    subtitle: row.subtitle.as_str().into(),
+                    icon,
+                    has_icon,
+                }
             })
             .collect();
         self.bar.set_rows(ModelRc::new(VecModel::from(rows)));
@@ -197,9 +239,301 @@ impl ShellPlatform for Desktop {
         primary_work_area()
     }
 
+    fn refresh_programs(&mut self) -> Vec<Program> {
+        programs::scan()
+    }
+
+    fn download_candidates(&mut self) -> Vec<DownloadCandidate> {
+        let Some(folder) = programs::known_folder(&FOLDERID_Downloads) else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(folder) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                let modified_ms = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or_default();
+                Some(DownloadCandidate {
+                    path: entry.path(),
+                    size: metadata.len(),
+                    modified_ms,
+                })
+            })
+            .collect()
+    }
+
+    fn open_item(&mut self, target: &LaunchTarget) {
+        match target {
+            LaunchTarget::Path(path) => shell_open(&path.to_string_lossy()),
+            LaunchTarget::Url(url) => shell_open(url),
+            LaunchTarget::AppId(id) => {
+                let result = std::process::Command::new("explorer.exe")
+                    .arg(format!("shell:AppsFolder\\{id}"))
+                    .spawn();
+                if let Err(error) = result {
+                    eprintln!("could not open the packaged app: {error}");
+                }
+            }
+        }
+    }
+
+    fn foreground_app(&mut self) -> Option<PathBuf> {
+        unsafe {
+            let window = GetForegroundWindow();
+            if window.0.is_null() {
+                return None;
+            }
+            let mut process_id = 0u32;
+            GetWindowThreadProcessId(window, Some(&mut process_id));
+            if process_id == std::process::id() {
+                return None;
+            }
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let result = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut size,
+            );
+            let _ = windows::Win32::Foundation::CloseHandle(process);
+            result.ok()?;
+            Some(PathBuf::from(String::from_utf16_lossy(
+                &buffer[..size as usize],
+            )))
+        }
+    }
+
+    fn clear_query(&mut self) {
+        self.bar.set_query_text("".into());
+    }
+
     fn quit(&mut self) {
         let _ = slint::quit_event_loop();
     }
+}
+
+fn shell_open(text: &str) {
+    let wide = to_wide(text);
+    let result = unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            PCWSTR(wide.as_ptr()),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    if result.0 as isize <= 32 {
+        eprintln!("could not open {text}: shell error {}", result.0 as isize);
+    }
+}
+
+fn shell_icon(source: &IconSource) -> Option<slint::Image> {
+    unsafe {
+        let mut info = SHFILEINFOW::default();
+        let ok = match source {
+            IconSource::File(path) => {
+                let wide = to_wide(&path.to_string_lossy());
+                SHGetFileInfoW(
+                    PCWSTR(wide.as_ptr()),
+                    windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+                    Some(&mut info),
+                    std::mem::size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_ICON | SHGFI_LARGEICON,
+                )
+            }
+            IconSource::AppId(id) => {
+                let shell_path = to_wide(&format!("shell:AppsFolder\\{id}"));
+                let mut item: *mut windows::Win32::UI::Shell::Common::ITEMIDLIST =
+                    std::ptr::null_mut();
+                if SHParseDisplayName(PCWSTR(shell_path.as_ptr()), None, &mut item, 0u32, None)
+                    .is_err()
+                {
+                    return None;
+                }
+                let ok = SHGetFileInfoW(
+                    PCWSTR(item as *const u16),
+                    windows::Win32::Storage::FileSystem::FILE_FLAGS_AND_ATTRIBUTES(0),
+                    Some(&mut info),
+                    std::mem::size_of::<SHFILEINFOW>() as u32,
+                    SHGFI_PIDL | SHGFI_ICON | SHGFI_LARGEICON,
+                );
+                ILFree(Some(item as *const _));
+                ok
+            }
+        };
+        if ok == 0 || info.hIcon.0.is_null() {
+            return None;
+        }
+        let image = icon_to_image(info.hIcon);
+        let _ = DestroyIcon(info.hIcon);
+        image
+    }
+}
+
+fn icon_to_image(icon: HICON) -> Option<slint::Image> {
+    unsafe {
+        let mut info = ICONINFO::default();
+        if GetIconInfo(icon, &mut info).is_err() {
+            return None;
+        }
+        if info.hbmColor.0.is_null() {
+            cleanup_bitmaps(&info);
+            return None;
+        }
+        let mut bitmap = BITMAP::default();
+        if GetObjectW(
+            HGDIOBJ(info.hbmColor.0),
+            std::mem::size_of::<BITMAP>() as i32,
+            Some(&mut bitmap as *mut _ as *mut _),
+        ) == 0
+        {
+            cleanup_bitmaps(&info);
+            return None;
+        }
+        let width = bitmap.bmWidth.max(1) as u32;
+        let height = bitmap.bmHeight.max(1) as u32;
+        let mut bitmap_info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width as i32,
+                biHeight: -(height as i32),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let dc = CreateCompatibleDC(None);
+        if dc.0.is_null() {
+            cleanup_bitmaps(&info);
+            return None;
+        }
+        let mut pixels = vec![0u8; (width * height * 4) as usize];
+        let lines = GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            height,
+            Some(pixels.as_mut_ptr() as *mut _),
+            &mut bitmap_info,
+            DIB_RGB_COLORS,
+        );
+        let mut alpha = vec![255u8; (width * height) as usize];
+        if lines != 0 {
+            let mut opaque = false;
+            for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                let a = pixel[3];
+                alpha[index] = a;
+                opaque |= a != 0;
+            }
+            if !opaque {
+                let mask = mask_pixels(dc, info.hbmMask, width, height);
+                if let Some(mask) = mask {
+                    let stride = width.div_ceil(32) * 4;
+                    for (index, a) in alpha.iter_mut().enumerate() {
+                        let row = index as u32 / width;
+                        let column = index as u32 % width;
+                        let Some(byte) = mask.get((row * stride + column / 8) as usize) else {
+                            continue;
+                        };
+                        *a = if byte & (0x80 >> (column % 8)) == 0 {
+                            255
+                        } else {
+                            0
+                        };
+                    }
+                }
+            }
+        } else {
+            cleanup_bitmaps(&info);
+            let _ = DeleteDC(dc);
+            return None;
+        }
+        let _ = DeleteDC(dc);
+        cleanup_bitmaps(&info);
+
+        let mut buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(width, height);
+        for (index, (target, source)) in buffer
+            .make_mut_slice()
+            .iter_mut()
+            .zip(pixels.chunks_exact(4))
+            .enumerate()
+        {
+            *target = slint::Rgba8Pixel {
+                r: source[2],
+                g: source[1],
+                b: source[0],
+                a: alpha[index],
+            };
+        }
+        Some(slint::Image::from_rgba8(buffer))
+    }
+}
+
+fn mask_pixels(dc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8>> {
+    if mask.0.is_null() {
+        return None;
+    }
+    let mask_header = BITMAPINFOHEADER {
+        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: width as i32,
+        biHeight: -(height as i32),
+        biPlanes: 1,
+        biBitCount: 1,
+        biCompression: BI_RGB.0,
+        ..Default::default()
+    };
+    let mut info = BITMAPINFO {
+        bmiHeader: mask_header,
+        ..Default::default()
+    };
+    let stride = ((width + 31) / 32) * 4;
+    let mut mask_pixels = vec![0u8; (stride * height) as usize];
+    let lines = unsafe {
+        GetDIBits(
+            dc,
+            mask,
+            0,
+            height,
+            Some(mask_pixels.as_mut_ptr() as *mut _),
+            &mut info,
+            DIB_RGB_COLORS,
+        )
+    };
+    if lines == 0 {
+        return None;
+    }
+    Some(mask_pixels)
+}
+
+fn cleanup_bitmaps(info: &ICONINFO) {
+    unsafe {
+        if !info.hbmColor.0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
+        }
+        if !info.hbmMask.0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+        }
+    }
+}
+
+fn to_wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 fn primary_work_area() -> WorkArea {
