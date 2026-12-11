@@ -763,7 +763,7 @@ fn current_millis() -> u64 {
 }
 
 #[test]
-fn an_empty_bar_lists_favorites_then_fresh_downloads_then_ask_ai() {
+fn an_empty_bar_lists_favorites_and_a_download_on_the_first_paint_without_a_tick() {
     let folder = std::env::temp_dir().join(format!("toolkit-e2e-empty-bar-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("settings.conf");
