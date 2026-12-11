@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::routing::Row as RoutedRow;
-use crate::settings::Keywords;
+use crate::settings::{Keywords, Settings as SettingsData};
 use crate::{
     Bar, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
 };
@@ -85,6 +85,23 @@ impl Desktop {
                     capture: keywords.capture.to_string(),
                 }),
             );
+        });
+
+        let weak = shell.clone();
+        self.settings.on_llm_saved(move |setup| {
+            dispatch(
+                &weak,
+                ShellEvent::LlmSaved {
+                    endpoint: setup.endpoint.to_string(),
+                    model: setup.model.to_string(),
+                    api_key: setup.api_key.to_string(),
+                },
+            );
+        });
+
+        let weak = shell.clone();
+        self.settings.on_llm_test_requested(move || {
+            dispatch(&weak, ShellEvent::LlmTest);
         });
 
         let weak = shell.clone();
@@ -225,7 +242,8 @@ impl ShellPlatform for Desktop {
         }
     }
 
-    fn show_settings(&mut self, keywords: &Keywords) {
+    fn show_settings(&mut self, settings: &SettingsData) {
+        let keywords = &settings.keywords;
         self.settings
             .set_calculator_keyword(keywords.calculator.as_str().into());
         self.settings
@@ -238,9 +256,20 @@ impl ShellPlatform for Desktop {
             .set_timer_keyword(keywords.timer.as_str().into());
         self.settings
             .set_capture_keyword(keywords.capture.as_str().into());
+        self.settings
+            .set_llm_endpoint(settings.llm.endpoint.as_str().into());
+        self.settings
+            .set_llm_model(settings.llm.model.as_str().into());
+        // The stored key is never echoed back into the form.
+        self.settings.set_llm_api_key("".into());
+        self.settings.set_llm_status("".into());
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
         }
+    }
+
+    fn show_llm_status(&mut self, text: &str) {
+        self.settings.set_llm_status(text.into());
     }
 
     fn hide_settings(&mut self) {
