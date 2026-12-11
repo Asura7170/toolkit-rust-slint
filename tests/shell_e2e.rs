@@ -22,6 +22,9 @@ struct FakePlatform {
     work_area: WorkArea,
     hotkey_error: Option<String>,
     hotkey_registered: bool,
+    sequences: Option<toolkit::settings::Sequences>,
+    sequence_error: Option<String>,
+    sequence_fired: bool,
     quit_requested: bool,
     rows: Vec<Row>,
     selected: usize,
@@ -83,6 +86,9 @@ impl FakePlatform {
             },
             hotkey_error: None,
             hotkey_registered: false,
+            sequences: None,
+            sequence_error: None,
+            sequence_fired: false,
             quit_requested: false,
             rows: Vec::new(),
             selected: 0,
@@ -152,6 +158,18 @@ impl ShellPlatform for FakePlatform {
 
     fn shell_event_for_hotkey(&self, _id: u32) -> Option<ShellEvent> {
         None
+    }
+
+    fn set_sequences(&mut self, sequences: &toolkit::settings::Sequences) -> Result<(), String> {
+        if let Some(error) = &self.sequence_error {
+            return Err(error.clone());
+        }
+        self.sequences = Some(sequences.clone());
+        Ok(())
+    }
+
+    fn take_sequence_fired(&mut self) -> bool {
+        std::mem::take(&mut self.sequence_fired)
     }
 
     fn set_selection_mode(&mut self, active: bool) {
@@ -967,6 +985,111 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     assert!(
         !shell.platform().result_can_replace,
         "an error message is never offered as a replacement"
+    );
+}
+
+#[test]
+fn the_double_chord_opens_the_popup_on_the_fresh_copy() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::DoubleChordHotkey);
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 70, y: 80 }));
+    assert!(!shell.selection_mode());
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "UI Automation saw the text the first Ctrl+C copied"
+    );
+}
+
+#[test]
+fn a_fired_sequence_is_picked_up_by_the_poll_and_opens_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 30, y: 40 };
+    let mut shell = Shell::new(platform);
+
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+
+    assert!(shell.platform().popup_visible);
+    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+}
+
+#[test]
+fn starting_installs_the_default_popup_sequence() {
+    let shell = Shell::new(FakePlatform::new());
+
+    assert_eq!(
+        shell.platform().sequences,
+        Some(toolkit::settings::Sequences::default())
+    );
+}
+
+#[test]
+fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: false,
+        window_ms: 150,
+    });
+    let sequences = shell.platform().sequences.clone().expect("sequences");
+    assert!(!sequences.enabled);
+    assert_eq!(sequences.window_ms, 200, "150 is clamped to the minimum");
+    assert!(!shell.settings().sequences.enabled);
+    assert_eq!(shell.settings().sequences.window_ms, 200);
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 900,
+    });
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled
+    );
+    assert_eq!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .window_ms,
+        500,
+        "900 is clamped to the maximum"
+    );
+}
+
+#[test]
+fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().sequence_error = Some("the hook was removed".to_string());
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: false,
+        window_ms: 220,
+    });
+
+    assert_eq!(
+        shell.settings().sequences,
+        toolkit::settings::Sequences::default(),
+        "the failed change is not persisted"
+    );
+    assert_eq!(
+        shell.platform().sequences,
+        Some(toolkit::settings::Sequences::default()),
+        "the previous sequence stays installed"
     );
 }
 
