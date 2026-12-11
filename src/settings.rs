@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::llm::LlmConfig;
+use crate::speech::{ProviderKind, SpeechSettings};
 
 /// The Bar mode keywords. Each is matched exactly as the first token followed
 /// by a space; an empty keyword disables its mode.
@@ -96,6 +97,7 @@ pub struct Settings {
     pub hotkeys: Hotkeys,
     pub sequences: Sequences,
     pub llm: LlmConfig,
+    pub speech: SpeechSettings,
 }
 
 impl Settings {
@@ -117,6 +119,20 @@ impl Settings {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.selected_text = chord;
                     }
+                    continue;
+                }
+                "speech_provider" => {
+                    if let Some(provider) = ProviderKind::from_key(value) {
+                        settings.speech.provider = provider;
+                    }
+                    continue;
+                }
+                "sapi_voice" => {
+                    settings.speech.sapi_voice = value.to_string();
+                    continue;
+                }
+                "online_voice" => {
+                    settings.speech.online_voice = value.to_string();
                     continue;
                 }
                 "loupe_hotkey" => {
@@ -161,7 +177,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -175,6 +191,9 @@ impl Settings {
             self.sequences.window_ms,
             self.llm.endpoint,
             self.llm.model,
+            self.speech.provider.key(),
+            self.speech.sapi_voice,
+            self.speech.online_voice,
         )
     }
 
@@ -418,6 +437,30 @@ mod tests {
         };
 
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn speech_provider_and_voice_names_round_trip_through_the_settings_text() {
+        let settings = Settings {
+            speech: crate::speech::SpeechSettings {
+                provider: crate::speech::ProviderKind::Online,
+                sapi_voice: "Microsoft Zira Desktop - English (United States)".to_string(),
+                online_voice: "Microsoft Elvira Online (Natural) - Spanish (Spain)".to_string(),
+            },
+            ..Settings::default()
+        };
+
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn an_unknown_speech_provider_keeps_the_default() {
+        let settings = Settings::from_text("speech_provider=nonsense\n");
+
+        assert_eq!(
+            settings.speech.provider,
+            crate::speech::SpeechSettings::default().provider
+        );
     }
 
     #[test]
