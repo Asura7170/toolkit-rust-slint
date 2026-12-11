@@ -1,3 +1,5 @@
+use toolkit::routing::{Row, RowKind};
+use toolkit::settings::{Keywords, Settings};
 use toolkit::{top_center_position, Shell, ShellEvent, ShellPlatform, WorkArea};
 
 /// Fake platform adapters: no Slint, no OS, only the contract the shell needs.
@@ -10,6 +12,10 @@ struct FakePlatform {
     hotkey_error: Option<String>,
     hotkey_registered: bool,
     quit_requested: bool,
+    rows: Vec<Row>,
+    selected: usize,
+    copied: Vec<String>,
+    settings_keywords: Option<Keywords>,
 }
 
 impl FakePlatform {
@@ -28,6 +34,10 @@ impl FakePlatform {
             hotkey_error: None,
             hotkey_registered: false,
             quit_requested: false,
+            rows: Vec::new(),
+            selected: 0,
+            copied: Vec::new(),
+            settings_keywords: None,
         }
     }
 
@@ -68,7 +78,8 @@ impl ShellPlatform for FakePlatform {
         self.bar_positions.push(position);
     }
 
-    fn show_settings(&mut self) {
+    fn show_settings(&mut self, keywords: &Keywords) {
+        self.settings_keywords = Some(keywords.clone());
         self.settings_visible = true;
     }
 
@@ -78,6 +89,15 @@ impl ShellPlatform for FakePlatform {
 
     fn settings_visible(&self) -> bool {
         self.settings_visible
+    }
+
+    fn display_results(&mut self, rows: &[Row], selected: usize) {
+        self.rows = rows.to_vec();
+        self.selected = selected;
+    }
+
+    fn copy_text(&mut self, text: &str) {
+        self.copied.push(text.to_string());
     }
 
     fn work_area(&self) -> WorkArea {
@@ -195,4 +215,89 @@ fn top_centre_uses_physical_pixels_from_any_work_area() {
     };
 
     assert_eq!(top_center_position(work_area, 580), (310, 40));
+}
+
+#[test]
+fn typing_an_expression_shows_the_result_and_enter_copies_it_without_hiding_the_bar() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("2+2".to_string()));
+
+    assert!(shell.bar_visible());
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Calculator);
+    assert_eq!(shell.platform().rows[0].title, "4");
+    assert_eq!(shell.platform().selected, 0);
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(shell.platform().copied, ["4"]);
+    assert!(shell.bar_visible(), "Enter does not hide the Bar");
+}
+
+#[test]
+fn a_calculator_mode_query_suppresses_global_rows() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::QueryEdited("1 2+2".to_string()));
+    assert_eq!(shell.platform().rows.len(), 1);
+
+    shell.handle(ShellEvent::QueryEdited("1".to_string()));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::AskAi);
+}
+
+#[test]
+fn a_keyword_change_in_settings_applies_without_restart() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::KeywordsChanged(Keywords {
+        calculator: "calc".to_string(),
+        ..Keywords::default()
+    }));
+
+    shell.handle(ShellEvent::Settings);
+    assert_eq!(
+        shell
+            .platform()
+            .settings_keywords
+            .as_ref()
+            .unwrap()
+            .calculator,
+        "calc"
+    );
+
+    shell.handle(ShellEvent::QueryEdited("1 2+2".to_string()));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::AskAi);
+
+    shell.handle(ShellEvent::QueryEdited("calc 2+2".to_string()));
+    assert_eq!(shell.platform().rows[0].title, "4");
+}
+
+#[test]
+fn an_invalid_keyword_change_is_ignored() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::KeywordsChanged(Keywords {
+        calculator: "one two".to_string(),
+        ..Keywords::default()
+    }));
+    shell.handle(ShellEvent::QueryEdited("1 2+2".to_string()));
+
+    assert_eq!(shell.platform().rows[0].title, "4");
+}
+
+#[test]
+fn a_keyword_change_is_persisted_to_the_settings_file() {
+    let path = std::env::temp_dir().join(format!(
+        "toolkit-shell-settings-{}.conf",
+        std::process::id()
+    ));
+    let mut shell =
+        Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path.clone()));
+
+    shell.handle(ShellEvent::KeywordsChanged(Keywords {
+        timer: "countdown".to_string(),
+        ..Keywords::default()
+    }));
+
+    assert_eq!(Settings::load(&path).keywords.timer, "countdown");
+    std::fs::remove_file(&path).ok();
 }

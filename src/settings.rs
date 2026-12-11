@@ -1,0 +1,220 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The Bar mode keywords. Each is matched exactly as the first token followed
+/// by a space; an empty keyword disables its mode.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Keywords {
+    pub calculator: String,
+    pub emoji: String,
+    pub color: String,
+    pub clipboard: String,
+    pub timer: String,
+    pub capture: String,
+}
+
+impl Default for Keywords {
+    fn default() -> Self {
+        Self {
+            calculator: "1".to_string(),
+            emoji: "e".to_string(),
+            color: "c".to_string(),
+            clipboard: "p".to_string(),
+            timer: "t".to_string(),
+            capture: "x".to_string(),
+        }
+    }
+}
+
+impl Keywords {
+    /// Trims each keyword and rejects internal whitespace or duplicates.
+    pub fn normalized(mut self) -> Option<Self> {
+        for keyword in [
+            &mut self.calculator,
+            &mut self.emoji,
+            &mut self.color,
+            &mut self.clipboard,
+            &mut self.timer,
+            &mut self.capture,
+        ] {
+            *keyword = keyword.trim().to_string();
+            if keyword.chars().any(char::is_whitespace) {
+                return None;
+            }
+        }
+
+        let used = [
+            self.calculator.as_str(),
+            self.emoji.as_str(),
+            self.color.as_str(),
+            self.clipboard.as_str(),
+            self.timer.as_str(),
+            self.capture.as_str(),
+        ];
+        for (index, keyword) in used.iter().enumerate() {
+            if !keyword.is_empty() && used[index + 1..].contains(keyword) {
+                return None;
+            }
+        }
+
+        Some(self)
+    }
+}
+
+/// The persisted settings, minimal and extensible: one `key=value` line per
+/// setting, unknown keys ignored on load.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub keywords: Keywords,
+}
+
+impl Settings {
+    pub fn from_text(text: &str) -> Self {
+        let mut settings = Self::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            let target = match key.trim() {
+                "calculator" => &mut settings.keywords.calculator,
+                "emoji" => &mut settings.keywords.emoji,
+                "color" => &mut settings.keywords.color,
+                "clipboard" => &mut settings.keywords.clipboard,
+                "timer" => &mut settings.keywords.timer,
+                "capture" => &mut settings.keywords.capture,
+                _ => continue,
+            };
+            let value = value.trim();
+            if !value.chars().any(char::is_whitespace) {
+                *target = value.to_string();
+            }
+        }
+        settings
+    }
+
+    pub fn to_text(&self) -> String {
+        let keywords = &self.keywords;
+        format!(
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\n",
+            keywords.calculator,
+            keywords.emoji,
+            keywords.color,
+            keywords.clipboard,
+            keywords.timer,
+            keywords.capture,
+        )
+    }
+
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .map(|text| Self::from_text(&text))
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("settings folder: {error}"))?;
+        }
+        fs::write(path, self.to_text()).map_err(|error| format!("settings file: {error}"))
+    }
+
+    /// `%APPDATA%\Toolkit\settings.conf` on Windows, `$HOME/.config/toolkit` elsewhere.
+    pub fn default_path() -> PathBuf {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            PathBuf::from(appdata).join("Toolkit").join("settings.conf")
+        } else if let Some(home) = std::env::var_os("HOME") {
+            PathBuf::from(home)
+                .join(".config")
+                .join("toolkit")
+                .join("settings.conf")
+        } else {
+            PathBuf::from("settings.conf")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Keywords, Settings};
+    use std::fs;
+
+    fn temp_path() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("toolkit-settings-{}.conf", std::process::id()))
+    }
+
+    #[test]
+    fn defaults_are_the_researched_keywords() {
+        let keywords = Keywords::default();
+        assert_eq!(keywords.calculator, "1");
+        assert_eq!(keywords.emoji, "e");
+        assert_eq!(keywords.color, "c");
+        assert_eq!(keywords.clipboard, "p");
+        assert_eq!(keywords.timer, "t");
+        assert_eq!(keywords.capture, "x");
+    }
+
+    #[test]
+    fn a_keyword_change_round_trips_through_the_settings_text() {
+        let settings = Settings {
+            keywords: Keywords {
+                calculator: "calc".to_string(),
+                ..Keywords::default()
+            },
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn unknown_keys_are_ignored_and_missing_keys_keep_defaults() {
+        let settings = Settings::from_text("emoji=smile\nunknown=future\ncalculator=\n");
+
+        assert_eq!(settings.keywords.emoji, "smile");
+        assert_eq!(settings.keywords.calculator, "");
+        assert_eq!(settings.keywords.color, "c");
+    }
+
+    #[test]
+    fn keywords_are_trimmed_and_must_be_whitespace_free() {
+        let keywords = Keywords {
+            calculator: "  calc  ".to_string(),
+            ..Keywords::default()
+        }
+        .normalized()
+        .expect("a padded keyword is valid");
+
+        assert_eq!(keywords.calculator, "calc");
+
+        let invalid = Keywords {
+            calculator: "one two".to_string(),
+            ..Keywords::default()
+        };
+        assert_eq!(invalid.normalized(), None);
+    }
+
+    #[test]
+    fn duplicate_keywords_are_rejected() {
+        let invalid = Keywords {
+            calculator: "x".to_string(),
+            capture: "x".to_string(),
+            ..Keywords::default()
+        };
+
+        assert_eq!(invalid.normalized(), None);
+    }
+
+    #[test]
+    fn settings_persist_to_a_file_and_load_back() {
+        let path = temp_path();
+        let settings = Settings {
+            keywords: Keywords {
+                timer: "countdown".to_string(),
+                ..Keywords::default()
+            },
+        };
+
+        settings.save(&path).expect("settings save");
+        assert_eq!(Settings::load(&path), settings);
+
+        fs::remove_file(&path).ok();
+    }
+}
