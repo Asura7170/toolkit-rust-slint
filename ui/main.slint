@@ -1,8 +1,10 @@
-import { LineEdit, ListView, VerticalBox } from "std-widgets.slint";
+import { Button, LineEdit, ListView, VerticalBox } from "std-widgets.slint";
 
 export struct ResultRow {
     title: string,
     subtitle: string,
+    swatch: color = #00000000,
+    has-swatch: bool = false,
 }
 
 export struct KeywordSet {
@@ -96,6 +98,18 @@ export component Bar inherits Window {
                     HorizontalLayout {
                         padding-left: 12px;
                         padding-right: 12px;
+                        spacing: 10px;
+
+                        if row.has-swatch : VerticalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 4px;
+                                background: row.swatch;
+                            }
+                        }
 
                         VerticalLayout {
                             alignment: center;
@@ -319,6 +333,47 @@ export component Settings inherits Window {
                         });
                     }
                 }
+            }
+        }
+    }
+}
+
+export component TimerAlert inherits Window {
+    title: "Timer";
+    width: 340px;
+    height: 160px;
+    no-frame: true;
+    always-on-top: true;
+    background: #15171c;
+
+    in property <string> message: "Timer finished";
+
+    callback dismissed();
+
+    VerticalBox {
+        padding: 20px;
+        spacing: 12px;
+        alignment: center;
+
+        Text {
+            text: "Timer";
+            color: #8b93a1;
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.message;
+            color: #e6e9ef;
+            font-size: 20px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Button {
+            text: "Dismiss";
+            clicked => {
+                root.dismissed();
             }
         }
     }

@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
@@ -25,13 +25,16 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::TimerMode::Repeated,
         Duration::from_millis(25),
         move || {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let mut shell = shell.borrow_mut();
             while let Ok(event) = receiver.try_recv() {
                 if event.state == HotKeyState::Pressed {
-                    if let Some(shell) = weak.upgrade() {
-                        shell.borrow_mut().handle(ShellEvent::Hotkey);
-                    }
+                    shell.handle(ShellEvent::Hotkey);
                 }
             }
+            shell.tick(Instant::now());
         },
     );
 

@@ -1,11 +1,15 @@
 slint::include_modules!();
 
 pub mod calculator;
+pub mod colors;
 pub mod desktop;
+pub mod emoji;
 pub mod routing;
 pub mod settings;
+pub mod timer;
 
 use std::path::PathBuf;
+use std::time::Instant;
 
 use routing::{Router, Row, RowAction};
 use settings::Keywords;
@@ -40,6 +44,10 @@ pub trait ShellPlatform {
     fn display_results(&mut self, rows: &[Row], selected: usize);
     /// Copies the text to the Clipboard.
     fn copy_text(&mut self, text: &str);
+    /// Inserts text into the foreground app; false when the platform cannot.
+    fn insert_text(&mut self, text: &str) -> bool;
+    /// Shows an on-screen alert when a Timer finishes.
+    fn show_timer_alert(&mut self, message: &str);
     fn show_settings(&mut self, keywords: &Keywords);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
@@ -75,6 +83,7 @@ pub struct Shell<P: ShellPlatform> {
     settings: settings::Settings,
     settings_path: Option<PathBuf>,
     rows: Vec<Row>,
+    timer: Option<crate::timer::Countdown>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -97,6 +106,7 @@ impl<P: ShellPlatform> Shell<P> {
             settings,
             settings_path,
             rows: Vec::new(),
+            timer: None,
         }
     }
 
@@ -133,6 +143,14 @@ impl<P: ShellPlatform> Shell<P> {
                 if let Some(row) = self.rows.get(index) {
                     match &row.action {
                         RowAction::Copy(text) => self.platform.copy_text(text),
+                        RowAction::Insert(text) => {
+                            if !self.platform.insert_text(text) {
+                                self.platform.copy_text(text);
+                            }
+                        }
+                        RowAction::StartTimer(seconds) => {
+                            self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
+                        }
                         RowAction::Stub => {}
                     }
                 }
@@ -151,6 +169,14 @@ impl<P: ShellPlatform> Shell<P> {
                 }
             }
             ShellEvent::Quit => self.platform.quit(),
+        }
+    }
+
+    /// Advances the resident clock; a finished Timer alerts once.
+    pub fn tick(&mut self, now: Instant) {
+        if self.timer.is_some_and(|countdown| countdown.expired(now)) {
+            self.timer = None;
+            self.platform.show_timer_alert("Timer finished");
         }
     }
 
