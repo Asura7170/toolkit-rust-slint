@@ -233,8 +233,10 @@ fn query_default_value(key: windows::Win32::System::Registry::HKEY) -> Option<Re
         return None;
     }
     let words: Vec<u16> = data[..size as usize]
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| u16::from_le_bytes(*pair))
         .take_while(|word| *word != 0)
         .collect();
     let text = String::from_utf16_lossy(&words);
