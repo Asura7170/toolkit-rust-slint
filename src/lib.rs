@@ -26,7 +26,7 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use actions::Action;
+use actions::{Action, ActionIcon, ActionKind, EditorStep};
 use hotkeys::{Chord, Hotkeys};
 use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
@@ -82,10 +82,19 @@ pub trait ShellPlatform: SelectionProbe {
     fn take_sequence_fired(&mut self) -> bool;
     /// Installs or removes the mouse hook that tracks a drag in Selection mode.
     fn set_selection_mode(&mut self, active: bool);
-    /// Shows the Popup with these Action names near the point.
-    fn show_popup(&mut self, actions: &[String], at: Point);
+    /// Shows the Popup with these Actions near the point.
+    fn show_popup(&mut self, actions: &[Action], at: Point);
     fn hide_popup(&mut self);
     fn popup_visible(&self) -> bool;
+    /// Shows the Action editor at the given step, previewing the chosen icon.
+    fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>);
+    fn show_action_editor_error(&mut self, text: &str);
+    fn hide_action_editor(&mut self);
+    fn action_editor_visible(&self) -> bool;
+    /// Opens the native file picker; None when the user cancels.
+    fn pick_svg_file(&mut self) -> Option<PathBuf>;
+    /// Shows the saved Actions in Settings.
+    fn show_actions(&mut self, actions: &[Action]);
     /// Shows the result window; Replace is visible only when `can_replace`.
     fn show_result(&mut self, text: &str, can_replace: bool);
     fn set_result_status(&mut self, text: &str);
@@ -174,6 +183,22 @@ pub enum ShellEvent {
     LlmTested(Result<String, LlmError>),
     /// An Action button was pressed in the Popup.
     PopupAction(usize),
+    /// New Action was pressed in the Popup.
+    NewAction,
+    /// A built-in icon was chosen as step 1 of the Action editor.
+    ActionIconChosen(String),
+    /// Upload SVG was pressed as step 1 of the Action editor.
+    ActionSvgUpload,
+    /// Back to the icon choice from step 2.
+    ActionEditorBack,
+    /// The Action editor was closed without creating an Action.
+    ActionEditorCancelled,
+    /// Step 2 was confirmed.
+    ActionCreated { name: String, instruction: String },
+    /// An instruction was edited in Settings.
+    ActionInstructionEdited { index: usize, instruction: String },
+    /// An Action was removed in Settings.
+    ActionRemoved(usize),
     /// The Popup was dismissed with Escape or by losing focus.
     PopupDismissed,
     /// The background Action request finished.
@@ -223,6 +248,7 @@ pub struct Shell<P: ShellPlatform> {
     pending: Option<PendingSelection>,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
+    editor_icon: Option<ActionIcon>,
     pending_action: Option<Receiver<Result<String, LlmError>>>,
     result: Option<ActionResult>,
 }
@@ -258,6 +284,10 @@ impl<P: ShellPlatform> Shell<P> {
             .unwrap_or_default();
         let library = Rc::new(RefCell::new(Library::new(favorites)));
         let router = Router::with_library(settings.keywords.clone(), library.clone());
+        let actions = settings_path
+            .as_deref()
+            .map(|path| actions::load_or_seed(&actions_path(path)))
+            .unwrap_or_else(actions::shipped_actions);
         Self {
             platform,
             router,
@@ -277,7 +307,8 @@ impl<P: ShellPlatform> Shell<P> {
             selection_mode: false,
             pending: None,
             inflight: None,
-            actions: actions::shipped_actions(),
+            actions,
+            editor_icon: None,
             pending_action: None,
             result: None,
         }
@@ -327,11 +358,15 @@ impl<P: ShellPlatform> Shell<P> {
                 }
             }
             ShellEvent::Settings => {
+                if self.platform.popup_visible() {
+                    self.dismiss_popup();
+                }
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 }
                 self.platform.show_settings(&self.settings);
                 self.show_favorites();
+                self.platform.show_actions(&self.actions);
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
@@ -518,6 +553,18 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.show_llm_status(&status);
             }
             ShellEvent::PopupAction(index) => self.run_action(index),
+            ShellEvent::NewAction => self.new_action(),
+            ShellEvent::ActionIconChosen(key) => self.action_icon_chosen(&key),
+            ShellEvent::ActionSvgUpload => self.action_svg_upload(),
+            ShellEvent::ActionEditorBack => self.new_action(),
+            ShellEvent::ActionEditorCancelled => self.action_editor_cancelled(),
+            ShellEvent::ActionCreated { name, instruction } => {
+                self.create_action(&name, &instruction)
+            }
+            ShellEvent::ActionInstructionEdited { index, instruction } => {
+                self.edit_action_instruction(index, &instruction)
+            }
+            ShellEvent::ActionRemoved(index) => self.remove_action(index),
             ShellEvent::PopupDismissed => self.dismiss_popup(),
             ShellEvent::ActionAnswered(result) => self.show_action_result(result),
             ShellEvent::ResultCopy => {
@@ -650,18 +697,132 @@ impl<P: ShellPlatform> Shell<P> {
             target,
             point,
         });
-        let names: Vec<String> = self
-            .actions
-            .iter()
-            .map(|action| action.name.clone())
-            .collect();
-        self.platform.show_popup(&names, point);
+        self.platform.show_popup(&self.actions, point);
     }
 
     fn dismiss_popup(&mut self) {
         self.platform.hide_popup();
         self.pending = None;
         self.exit_selection_mode();
+    }
+
+    fn new_action(&mut self) {
+        self.platform.hide_popup();
+        self.editor_icon = None;
+        self.platform
+            .show_action_editor(EditorStep::ChooseIcon, None);
+    }
+
+    fn action_icon_chosen(&mut self, key: &str) {
+        if !actions::is_builtin_icon(key) {
+            self.platform.show_action_editor_error(
+                "Choose one of the built-in icons or upload an SVG file.",
+            );
+            return;
+        }
+        let icon = ActionIcon::Builtin(key.to_string());
+        self.editor_icon = Some(icon.clone());
+        self.platform
+            .show_action_editor(EditorStep::WriteInstruction, Some(&icon));
+    }
+
+    fn action_svg_upload(&mut self) {
+        let Some(path) = self.platform.pick_svg_file() else {
+            return;
+        };
+        match actions::validate_svg(&path) {
+            Ok(()) => {
+                let icon = ActionIcon::Svg(path);
+                self.editor_icon = Some(icon.clone());
+                self.platform
+                    .show_action_editor(EditorStep::WriteInstruction, Some(&icon));
+            }
+            Err(message) => self.platform.show_action_editor_error(&message),
+        }
+    }
+
+    fn create_action(&mut self, name: &str, instruction: &str) {
+        let (name, instruction) = (name.trim(), instruction.trim());
+        if name.is_empty() {
+            self.platform
+                .show_action_editor_error("Give the Action a name.");
+            return;
+        }
+        if instruction.is_empty() {
+            self.platform
+                .show_action_editor_error("Write an instruction for the Action.");
+            return;
+        }
+        if self
+            .actions
+            .iter()
+            .any(|action| action.name.eq_ignore_ascii_case(name))
+        {
+            self.platform
+                .show_action_editor_error(&format!("An Action named \"{name}\" already exists."));
+            return;
+        }
+        let Some(icon) = self.editor_icon.clone() else {
+            self.platform
+                .show_action_editor_error("Choose an icon first.");
+            return;
+        };
+        self.actions.push(Action {
+            name: name.to_string(),
+            kind: ActionKind::Llm,
+            icon,
+            instruction: instruction.to_string(),
+        });
+        self.save_actions();
+        self.editor_icon = None;
+        self.platform.hide_action_editor();
+        self.platform.show_actions(&self.actions);
+        self.reopen_popup();
+    }
+
+    fn edit_action_instruction(&mut self, index: usize, instruction: &str) {
+        let instruction = instruction.trim();
+        if instruction.is_empty() {
+            return;
+        }
+        let Some(action) = self.actions.get_mut(index) else {
+            return;
+        };
+        if action.instruction == instruction {
+            return;
+        }
+        action.instruction = instruction.to_string();
+        self.save_actions();
+    }
+
+    fn remove_action(&mut self, index: usize) {
+        if index >= self.actions.len() {
+            return;
+        }
+        self.actions.remove(index);
+        self.save_actions();
+        self.platform.show_actions(&self.actions);
+    }
+
+    fn action_editor_cancelled(&mut self) {
+        self.editor_icon = None;
+        self.platform.hide_action_editor();
+        self.reopen_popup();
+    }
+
+    fn reopen_popup(&mut self) {
+        if let Some(pending) = &self.pending {
+            self.platform.show_popup(&self.actions, pending.point);
+        }
+    }
+
+    fn save_actions(&self) {
+        let Some(path) = self.settings_path.as_deref().map(actions_path) else {
+            return;
+        };
+        if let Err(error) = actions::save(&path, &self.actions) {
+            eprintln!("could not save the Actions: {error}");
+        }
     }
 
     fn exit_selection_mode(&mut self) {
@@ -680,6 +841,11 @@ impl<P: ShellPlatform> Shell<P> {
         };
         self.inflight = Some(selection.clone());
         self.platform.hide_popup();
+
+        if action.kind == ActionKind::Listen {
+            // Placeholder until ticket 11 wires speech.
+            return;
+        }
 
         if let Some(issue) = self.setup_issue() {
             self.inflight = None;
@@ -865,6 +1031,10 @@ impl<P: ShellPlatform> Shell<P> {
 
 fn favorites_path(settings_path: &Path) -> PathBuf {
     settings_path.with_file_name("favorites.tsv")
+}
+
+fn actions_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("actions.tsv")
 }
 
 fn unix_millis() -> u64 {
