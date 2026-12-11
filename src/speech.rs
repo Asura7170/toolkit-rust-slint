@@ -307,7 +307,12 @@ impl OnlineBackend {
         if !selected.is_empty() {
             return Ok(selected.to_string());
         }
-        let voices = self.voices()?;
+        // A cached list speaks offline without waiting on the network; Refresh
+        // voices in Settings is what fetches a newer list.
+        let voices = self
+            .cached_voices()
+            .map(Ok)
+            .unwrap_or_else(|| self.voices())?;
         let preferred = voices
             .iter()
             .find(|voice| voice.name.contains("English") || voice.id.starts_with("en-US"))
@@ -765,8 +770,13 @@ mod tests {
         let backend = OnlineBackend::new(ONLINE_TIMEOUT, Some(path.clone()));
         assert_eq!(
             backend.cached_voices(),
-            Some(voices),
+            Some(voices.clone()),
             "the cached list survives without the network"
+        );
+        assert_eq!(
+            backend.selected_voice("").expect("the cached list selects"),
+            voices[0].id,
+            "an empty choice speaks from the cache without the network"
         );
         let _ = std::fs::remove_file(path);
     }
