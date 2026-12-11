@@ -1,3 +1,8 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use crate::library::{Library, LibraryProvider};
 use crate::settings::Keywords;
 use crate::{calculator, colors, emoji, timer};
 
@@ -19,9 +24,28 @@ pub enum RowKind {
     Calculator,
     Program,
     Favorite,
+    Download,
     Color,
     Duration,
     Emoji,
+}
+
+/// Where opening a Bar row leads.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum LaunchTarget {
+    /// A program, shortcut or downloaded file opened through the shell.
+    Path(PathBuf),
+    /// A website opened in the default browser.
+    Url(String),
+    /// A packaged app launched through its Application User Model ID.
+    AppId(String),
+}
+
+/// Where to extract a row icon from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum IconSource {
+    File(PathBuf),
+    AppId(String),
 }
 
 /// What Enter does on a row.
@@ -29,11 +53,13 @@ pub enum RowKind {
 pub enum RowAction {
     /// Copies the text to the Clipboard and keeps the Bar open.
     Copy(String),
+    /// Opens the target, records it in Recents and hides the Bar.
+    Open(LaunchTarget),
     /// Inserts the text into the foreground app, or copies it if that fails.
     Insert(String),
     /// Starts a Timer for the given number of seconds.
     StartTimer(u64),
-    /// Not wired yet; tickets 03 and 04 plug in the real action.
+    /// Not wired yet; ticket 04 plugs in the real action.
     Stub,
 }
 
@@ -46,6 +72,8 @@ pub struct Row {
     pub action: RowAction,
     /// The color a Color row shows as a swatch.
     pub swatch: Option<(u8, u8, u8)>,
+    /// Where the row icon comes from, when it has one.
+    pub icon: Option<IconSource>,
 }
 
 impl Row {
@@ -56,6 +84,7 @@ impl Row {
             subtitle: subtitle.to_string(),
             action,
             swatch: None,
+            icon: None,
         }
     }
 
@@ -83,6 +112,11 @@ pub trait ResultProvider {
 
     /// Rows while this provider's mode is active; global results are suppressed.
     fn mode_rows(&self, _query: &str) -> Vec<Row> {
+        Vec::new()
+    }
+
+    /// Rows the empty Bar lists before anything is typed.
+    fn idle(&self) -> Vec<Row> {
         Vec::new()
     }
 }
@@ -265,6 +299,20 @@ impl Router {
         }
     }
 
+    /// The resident Router: the real inventory, colors, Timers, calculator and emoji.
+    pub fn with_library(keywords: Keywords, library: Rc<RefCell<Library>>) -> Self {
+        Self::with_providers(
+            keywords,
+            vec![
+                Box::new(LibraryProvider(library)),
+                Box::new(Colors),
+                Box::new(Durations),
+                Box::new(Calculator),
+                Box::new(Emojis),
+            ],
+        )
+    }
+
     pub fn set_keywords(&mut self, keywords: Keywords) {
         self.keywords = keywords;
     }
@@ -289,6 +337,20 @@ impl Router {
         }
 
         let query = query.trim();
+        if query.is_empty() {
+            let mut rows: Vec<Row> = self
+                .providers
+                .iter()
+                .flat_map(|provider| provider.idle())
+                .collect();
+            rows.push(ask_ai_row());
+            return Routed {
+                mode: None,
+                rows,
+                selected: 0,
+            };
+        }
+
         let mut rows = Vec::new();
         if let Some(row) = self
             .providers
@@ -297,12 +359,7 @@ impl Router {
         {
             rows.push(row);
         }
-        rows.push(Row::new(
-            RowKind::AskAi,
-            "Ask AI",
-            "Ask the assistant",
-            RowAction::Stub,
-        ));
+        rows.push(ask_ai_row());
         for provider in &self.providers {
             rows.extend(provider.matches(query));
         }
@@ -334,6 +391,15 @@ impl Router {
                 .map(|rest| (mode, rest))
         })
     }
+}
+
+fn ask_ai_row() -> Row {
+    Row::new(
+        RowKind::AskAi,
+        "Ask AI",
+        "Ask the assistant",
+        RowAction::Stub,
+    )
 }
 
 fn calculator_row(query: &str) -> Option<Row> {

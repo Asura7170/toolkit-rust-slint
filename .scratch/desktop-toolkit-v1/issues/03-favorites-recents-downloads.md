@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Bar query routing and calculator mode.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Empty Bar shows Favorites, Recents and fresh downloads newest-first with icons, no typing required
 - [ ] Typing a program or Favorite name filters to it and Enter opens it; the item then leads Recents
