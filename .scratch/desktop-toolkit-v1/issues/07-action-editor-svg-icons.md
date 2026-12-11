@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Selection Popup with Actions on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Creating an Action from the Popup takes exactly two steps and the new button appears in the Popup
-- [ ] A user-supplied SVG renders as the Action icon; an invalid file is rejected with a clear message
-- [ ] Editing an instruction or deleting an Action in Settings takes effect immediately and survives restart
-- [ ] Built-in Actions (Listen, Summarize, Translate) remain editable/removable like user Actions
-- [ ] Action changes never require restarting the toolkit
+- [x] Creating an Action from the Popup takes exactly two steps and the new button appears in the Popup
+- [x] A user-supplied SVG renders as the Action icon; an invalid file is rejected with a clear message
+- [x] Editing an instruction or deleting an Action in Settings takes effect immediately and survives restart
+- [x] Built-in Actions (Listen, Summarize, Translate) remain editable/removable like user Actions
+- [x] Action changes never require restarting the toolkit
