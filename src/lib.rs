@@ -12,6 +12,7 @@ pub mod programs;
 pub mod routing;
 pub mod selection;
 pub mod settings;
+pub mod speech;
 pub mod timer;
 #[cfg(windows)]
 pub mod win_selection;
@@ -30,6 +31,7 @@ use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{Point, SelectionProbe, Target};
 use settings::Keywords;
+use speech::{Speaker, Voice};
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,6 +64,26 @@ impl Default for LlmServices {
             credentials: Box::new(llm::NoCredentials),
             api_key: None,
         }
+    }
+}
+
+/// The speech service the shell uses; tests replace the providers.
+pub struct SpeechServices {
+    pub speaker: Arc<dyn Speaker>,
+}
+
+impl SpeechServices {
+    /// The real providers: SAPI first on Windows, online Edge voices as fallback.
+    pub fn platform(settings_path: Option<&Path>) -> Self {
+        Self {
+            speaker: Arc::new(speech::SpeechEngine::platform(settings_path)),
+        }
+    }
+}
+
+impl Default for SpeechServices {
+    fn default() -> Self {
+        Self::platform(None)
     }
 }
 
@@ -99,6 +121,10 @@ pub trait ShellPlatform: SelectionProbe {
     /// Shows an on-screen alert when a Timer finishes.
     fn show_timer_alert(&mut self, message: &str);
     fn show_settings(&mut self, settings: &settings::Settings);
+    /// Replaces the Speech voice list in Settings; `selected` is a voice name.
+    fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str);
+    /// Shows a one-line status under the Speech settings.
+    fn show_speech_status(&mut self, text: &str);
     /// Shows the saved Favorites in Settings.
     fn show_favorites(&mut self, favorites: &[library::Favorite]);
     fn show_llm_status(&mut self, text: &str);
@@ -166,8 +192,20 @@ pub enum ShellEvent {
     PopupDismissed,
     /// The background Action request finished.
     ActionAnswered(Result<String, LlmError>),
+    /// A speech provider was chosen in Settings, by its listed index.
+    SpeechProviderSelected(usize),
+    /// A voice was chosen in Settings, by its listed index.
+    SpeechVoiceSelected(usize),
+    /// The Settings voice list was requested or should be refreshed.
+    SpeechVoicesRequested,
+    /// The background Listen request finished.
+    SpeechFinished(Result<(), String>),
+    /// The background voice-list request finished.
+    SpeechVoicesLoaded(Result<Vec<Voice>, String>),
     /// Copy was pressed in the result window.
     ResultCopy,
+    /// Listen was pressed in the result window.
+    ResultListen,
     /// Replace was pressed in the result window.
     ResultReplace,
     /// The result window was closed.
@@ -213,6 +251,10 @@ pub struct Shell<P: ShellPlatform> {
     actions: Vec<Action>,
     pending_action: Option<Receiver<Result<String, LlmError>>>,
     result: Option<ActionResult>,
+    speaker: Arc<dyn Speaker>,
+    pending_speech: Option<Receiver<Result<(), String>>>,
+    pending_voices: Option<Receiver<Result<Vec<Voice>, String>>>,
+    speech_voices: Vec<Voice>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -229,10 +271,21 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     pub fn with_llm(
+        platform: P,
+        settings: settings::Settings,
+        settings_path: Option<PathBuf>,
+        llm: LlmServices,
+    ) -> Self {
+        let speech = SpeechServices::platform(settings_path.as_deref());
+        Self::with_services(platform, settings, settings_path, llm, speech)
+    }
+
+    pub fn with_services(
         mut platform: P,
         settings: settings::Settings,
         settings_path: Option<PathBuf>,
         llm: LlmServices,
+        speech: SpeechServices,
     ) -> Self {
         if let Err(error) = platform.register_hotkeys(&settings.hotkeys) {
             eprintln!("the global hotkeys are unavailable: {error}");
@@ -265,6 +318,10 @@ impl<P: ShellPlatform> Shell<P> {
             actions: actions::shipped_actions(),
             pending_action: None,
             result: None,
+            speaker: speech.speaker,
+            pending_speech: None,
+            pending_voices: None,
+            speech_voices: Vec::new(),
         }
     }
 
@@ -317,6 +374,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.platform.show_settings(&self.settings);
                 self.show_favorites();
+                self.request_speech_voices();
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
@@ -491,6 +549,31 @@ impl<P: ShellPlatform> Shell<P> {
                     self.platform.set_result_status("Copied.");
                 }
             }
+            ShellEvent::ResultListen => self.listen_to_result(),
+            ShellEvent::SpeechProviderSelected(index) => {
+                let provider = speech::ProviderKind::from_index(index);
+                if provider != self.settings.speech.provider {
+                    self.settings.speech.provider = provider;
+                    self.save_settings();
+                    self.request_speech_voices();
+                }
+            }
+            ShellEvent::SpeechVoiceSelected(index) => {
+                if let Some(voice) = self.speech_voices.get(index).cloned() {
+                    let provider = self.settings.speech.provider;
+                    self.settings.speech.set_voice(provider, voice.id);
+                    self.save_settings();
+                }
+            }
+            ShellEvent::SpeechVoicesRequested => self.request_speech_voices(),
+            ShellEvent::SpeechFinished(result) => {
+                let status = match result {
+                    Ok(()) => "Finished reading aloud.".to_string(),
+                    Err(notice) => notice,
+                };
+                self.platform.set_result_status(&status);
+            }
+            ShellEvent::SpeechVoicesLoaded(result) => self.show_speech_voices(result),
             ShellEvent::ResultReplace => self.replace_selection(),
             ShellEvent::ResultClosed => {
                 self.platform.hide_result();
@@ -557,6 +640,63 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.display_results(&self.rows, routed.selected);
     }
 
+    fn listen_to_result(&mut self) {
+        let Some(result) = &self.result else {
+            return;
+        };
+        let text = result.answer.clone();
+        if text.trim().is_empty() {
+            self.platform
+                .set_result_status("There is no text to read aloud.");
+            return;
+        }
+
+        let speaker = Arc::clone(&self.speaker);
+        let settings = self.settings.speech.clone();
+        self.platform.set_result_status("Reading aloud...");
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(speaker.speak(&settings, &text));
+        });
+        self.pending_speech = Some(receiver);
+    }
+
+    /// Loads the active provider's voices off the UI thread; the online list
+    /// needs the network, so the last list is cached by the provider.
+    fn request_speech_voices(&mut self) {
+        let settings = self.settings.speech.clone();
+        let provider = settings.provider;
+        let speaker = Arc::clone(&self.speaker);
+        self.platform.show_speech_status("Loading voices...");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(speaker.voices(&settings, provider));
+        });
+        self.pending_voices = Some(receiver);
+    }
+
+    fn show_speech_voices(&mut self, result: Result<Vec<Voice>, String>) {
+        let provider = self.settings.speech.provider;
+        match result {
+            Ok(voices) => {
+                let selected_id = self.settings.speech.voice_for(provider).to_string();
+                let selected = voices
+                    .iter()
+                    .find(|voice| voice.id == selected_id)
+                    .map(|voice| voice.name.clone());
+                let names: Vec<String> = voices.iter().map(|voice| voice.name.clone()).collect();
+                self.speech_voices = voices;
+                self.platform
+                    .show_speech_voices(&names, selected.as_deref(), "");
+            }
+            Err(error) => {
+                self.speech_voices.clear();
+                self.platform.show_speech_voices(&[], None, &error);
+            }
+        }
+    }
+
     /// Advances the resident clock; a finished Timer alerts once.
     pub fn tick(&mut self, now: Instant) {
         if self.timer.is_some_and(|countdown| countdown.expired(now)) {
@@ -585,6 +725,20 @@ impl<P: ShellPlatform> Shell<P> {
             match receiver.try_recv() {
                 Ok(result) => self.handle(ShellEvent::ActionAnswered(result)),
                 Err(TryRecvError::Empty) => self.pending_action = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(receiver) = self.pending_speech.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::SpeechFinished(result)),
+                Err(TryRecvError::Empty) => self.pending_speech = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(receiver) = self.pending_voices.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::SpeechVoicesLoaded(result)),
+                Err(TryRecvError::Empty) => self.pending_voices = Some(receiver),
                 Err(TryRecvError::Disconnected) => {}
             }
         }

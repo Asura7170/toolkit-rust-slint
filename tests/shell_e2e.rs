@@ -9,7 +9,10 @@ use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
 use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
 use toolkit::settings::{Keywords, Settings};
-use toolkit::{top_center_position, LlmServices, Shell, ShellEvent, ShellPlatform, WorkArea};
+use toolkit::speech::{ProviderKind, Speaker, SpeechBackend, SpeechEngine, SpeechSettings, Voice};
+use toolkit::{
+    top_center_position, LlmServices, Shell, ShellEvent, ShellPlatform, SpeechServices, WorkArea,
+};
 
 /// Fake platform adapters: no Slint, no OS, only the contract the shell needs.
 struct FakePlatform {
@@ -19,6 +22,9 @@ struct FakePlatform {
     settings_visible: bool,
     settings_shown: Option<Settings>,
     llm_status: Vec<String>,
+    speech_voices: Vec<String>,
+    speech_selected: Option<String>,
+    speech_status: String,
     work_area: WorkArea,
     hotkey_error: Option<String>,
     hotkey_registered: bool,
@@ -68,6 +74,9 @@ impl FakePlatform {
             settings_visible: false,
             settings_shown: None,
             llm_status: Vec::new(),
+            speech_voices: Vec::new(),
+            speech_selected: None,
+            speech_status: String::new(),
             work_area: WorkArea {
                 x: 0,
                 y: 0,
@@ -210,6 +219,16 @@ impl ShellPlatform for FakePlatform {
 
     fn show_llm_status(&mut self, text: &str) {
         self.llm_status.push(text.to_string());
+    }
+
+    fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str) {
+        self.speech_voices = voices.to_vec();
+        self.speech_selected = selected.map(str::to_string);
+        self.speech_status = status.to_string();
+    }
+
+    fn show_speech_status(&mut self, text: &str) {
+        self.speech_status = text.to_string();
     }
 
     fn hide_settings(&mut self) {
@@ -1463,4 +1482,167 @@ fn enter_on_a_favorite_url_opens_it_and_keeps_it_first_in_the_empty_bar() {
     std::fs::remove_file(folder.join("favorites.tsv")).ok();
     std::fs::remove_file(folder.join("settings.conf")).ok();
     std::fs::remove_dir(&folder).ok();
+}
+
+struct FakeSpeaker {
+    spoken: Arc<Mutex<Vec<String>>>,
+    failure: Option<String>,
+    voices: Vec<Voice>,
+}
+
+impl FakeSpeaker {
+    fn speaking() -> Arc<Self> {
+        Arc::new(Self {
+            spoken: Arc::new(Mutex::new(Vec::new())),
+            failure: None,
+            voices: Vec::new(),
+        })
+    }
+}
+
+impl Speaker for FakeSpeaker {
+    fn speak(&self, _settings: &SpeechSettings, text: &str) -> Result<(), String> {
+        self.spoken.lock().expect("spoken").push(text.to_string());
+        match &self.failure {
+            Some(message) => Err(message.clone()),
+            None => Ok(()),
+        }
+    }
+
+    fn voices(
+        &self,
+        _settings: &SpeechSettings,
+        _provider: ProviderKind,
+    ) -> Result<Vec<Voice>, String> {
+        Ok(self.voices.clone())
+    }
+}
+
+struct UnavailableBackend(&'static str);
+
+impl SpeechBackend for UnavailableBackend {
+    fn voices(&self) -> Result<Vec<Voice>, String> {
+        Err(self.0.to_string())
+    }
+
+    fn speak(&self, _voice: &str, _text: &str) -> Result<(), String> {
+        Err(self.0.to_string())
+    }
+}
+
+fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> Shell<FakePlatform> {
+    Shell::with_services(
+        platform,
+        configured_settings(),
+        None,
+        LlmServices {
+            client: FakeChat::new(FakeAnswer::Reply("Selected text.")),
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+        SpeechServices { speaker },
+    )
+}
+
+fn open_action_result(shell: &mut Shell<FakePlatform>) {
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+}
+
+fn selected_text_platform() -> FakePlatform {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Read me.".to_string());
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    platform
+}
+
+#[test]
+fn listen_in_the_result_window_speaks_the_result_and_reports_when_done() {
+    let speaker = FakeSpeaker::speaking();
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+
+    open_action_result(&mut shell);
+    shell.handle(ShellEvent::ResultListen);
+    poll_until(&mut shell, |platform| {
+        platform.result_status != "Reading aloud..."
+    });
+
+    assert_eq!(
+        recorded.lock().expect("spoken").as_slice(),
+        ["Selected text."]
+    );
+    assert_eq!(shell.platform().result_status, "Finished reading aloud.");
+}
+
+#[test]
+fn listen_with_every_provider_unavailable_shows_a_notice_naming_them() {
+    let speaker: Arc<dyn Speaker> = Arc::new(SpeechEngine::new(vec![
+        (
+            ProviderKind::Sapi,
+            Arc::new(UnavailableBackend("no voices are installed")),
+        ),
+        (
+            ProviderKind::Online,
+            Arc::new(UnavailableBackend("the service did not answer")),
+        ),
+    ]));
+    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+
+    open_action_result(&mut shell);
+    shell.handle(ShellEvent::ResultListen);
+    poll_until(&mut shell, |platform| {
+        platform.result_status != "Reading aloud..."
+    });
+
+    let notice = &shell.platform().result_status;
+    assert!(notice.contains("Speech is unavailable"), "{notice}");
+    assert!(notice.contains("Microsoft SAPI"), "{notice}");
+    assert!(notice.contains("Online (Edge)"), "{notice}");
+}
+
+#[test]
+fn settings_lists_the_active_provider_voices_and_the_selected_one() {
+    let speaker = Arc::new(FakeSpeaker {
+        spoken: Arc::new(Mutex::new(Vec::new())),
+        failure: None,
+        voices: vec![
+            Voice {
+                id: "sapi-id".to_string(),
+                name: "Microsoft Zira Desktop".to_string(),
+            },
+            Voice {
+                id: "online-id".to_string(),
+                name: "Microsoft Elvira Online (Natural)".to_string(),
+            },
+        ],
+    });
+    let speaker: Arc<dyn Speaker> = speaker;
+    let mut shell = shell_with_speaker_on(FakePlatform::new(), speaker);
+
+    shell.handle(ShellEvent::Settings);
+    poll_until(&mut shell, |platform| !platform.speech_voices.is_empty());
+
+    assert_eq!(
+        shell.platform().speech_voices,
+        [
+            "Microsoft Zira Desktop",
+            "Microsoft Elvira Online (Natural)"
+        ]
+    );
+    assert_eq!(
+        shell.platform().speech_selected,
+        None,
+        "no stored voice is saved until the user picks one"
+    );
+
+    shell.handle(ShellEvent::SpeechVoiceSelected(1));
+    assert_eq!(shell.settings().speech.sapi_voice, "online-id");
+
+    shell.handle(ShellEvent::SpeechProviderSelected(1));
+    assert_eq!(shell.settings().speech.provider, ProviderKind::Online);
 }

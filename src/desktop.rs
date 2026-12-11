@@ -166,6 +166,21 @@ impl Desktop {
         });
 
         let weak = shell.clone();
+        self.settings.on_speech_provider_selected(move |index| {
+            dispatch(&weak, ShellEvent::SpeechProviderSelected(index as usize));
+        });
+
+        let weak = shell.clone();
+        self.settings.on_speech_voice_selected(move |index| {
+            dispatch(&weak, ShellEvent::SpeechVoiceSelected(index as usize));
+        });
+
+        let weak = shell.clone();
+        self.settings.on_speech_voices_requested(move || {
+            dispatch(&weak, ShellEvent::SpeechVoicesRequested);
+        });
+
+        let weak = shell.clone();
         self.tray.on_toggle_bar(move || {
             dispatch(&weak, ShellEvent::Hotkey);
         });
@@ -220,6 +235,11 @@ impl Desktop {
         let weak = shell.clone();
         self.result.on_copy_requested(move || {
             dispatch(&weak, ShellEvent::ResultCopy);
+        });
+
+        let weak = shell.clone();
+        self.result.on_listen_requested(move || {
+            dispatch(&weak, ShellEvent::ResultListen);
         });
 
         let weak = shell.clone();
@@ -510,9 +530,32 @@ impl ShellPlatform for Desktop {
         // The stored key is never echoed back into the form.
         self.settings.set_llm_api_key("".into());
         self.settings.set_llm_status("".into());
+        self.settings
+            .set_speech_provider_index(settings.speech.provider.index() as i32);
+        self.settings.set_speech_voices(ModelRc::new(VecModel::from(
+            Vec::<slint::SharedString>::new(),
+        )));
+        self.settings.set_speech_voice_index(0);
+        self.settings.set_speech_status("".into());
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
         }
+    }
+
+    fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str) {
+        let model: Vec<slint::SharedString> =
+            voices.iter().map(|voice| voice.as_str().into()).collect();
+        self.settings
+            .set_speech_voices(ModelRc::new(VecModel::from(model)));
+        let index = selected
+            .and_then(|selected| voices.iter().position(|voice| voice == selected))
+            .unwrap_or(0);
+        self.settings.set_speech_voice_index(index as i32);
+        self.settings.set_speech_status(status.into());
+    }
+
+    fn show_speech_status(&mut self, text: &str) {
+        self.settings.set_speech_status(text.into());
     }
 
     fn show_favorites(&mut self, favorites: &[Favorite]) {
