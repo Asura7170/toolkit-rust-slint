@@ -1,9 +1,12 @@
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use toolkit::hotkeys::{Chord, Hotkeys};
+use toolkit::library::{DownloadCandidate, Favorite};
 use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
-use toolkit::routing::{Row, RowAction, RowKind};
+use toolkit::programs::Program;
+use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
 use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
 use toolkit::settings::{Keywords, Settings};
 use toolkit::{top_center_position, LlmServices, Shell, ShellEvent, ShellPlatform, WorkArea};
@@ -49,6 +52,11 @@ struct FakePlatform {
     target: Option<Target>,
     inserted_into: Vec<(Target, String)>,
     insert_works: bool,
+    programs: Vec<Program>,
+    downloads: Vec<DownloadCandidate>,
+    opened: Vec<LaunchTarget>,
+    foreground: Option<PathBuf>,
+    favorites: Vec<Favorite>,
 }
 
 impl FakePlatform {
@@ -98,6 +106,11 @@ impl FakePlatform {
             target: None,
             inserted_into: Vec::new(),
             insert_works: true,
+            programs: Vec::new(),
+            downloads: Vec::new(),
+            opened: Vec::new(),
+            foreground: None,
+            favorites: Vec::new(),
         }
     }
 
@@ -191,6 +204,10 @@ impl ShellPlatform for FakePlatform {
         self.settings_visible = true;
     }
 
+    fn show_favorites(&mut self, favorites: &[Favorite]) {
+        self.favorites = favorites.to_vec();
+    }
+
     fn show_llm_status(&mut self, text: &str) {
         self.llm_status.push(text.to_string());
     }
@@ -227,6 +244,24 @@ impl ShellPlatform for FakePlatform {
     fn work_area(&self) -> WorkArea {
         self.work_area
     }
+
+    fn refresh_programs(&mut self) -> Vec<Program> {
+        self.programs.clone()
+    }
+
+    fn download_candidates(&mut self) -> Vec<DownloadCandidate> {
+        self.downloads.clone()
+    }
+
+    fn open_item(&mut self, target: &LaunchTarget) {
+        self.opened.push(target.clone());
+    }
+
+    fn foreground_app(&mut self) -> Option<PathBuf> {
+        self.foreground.clone()
+    }
+
+    fn clear_query(&mut self) {}
 
     fn quit(&mut self) {
         self.quit_requested = true;
@@ -803,6 +838,68 @@ fn a_rejected_key_on_ask_shows_the_reason_in_the_bar() {
     );
 }
 
+#[test]
+fn favorites_added_and_removed_in_settings_update_the_bar_and_the_file() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-favorites-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings_path = folder.join("settings.conf");
+    let favorites_path = folder.join("favorites.tsv");
+    let mut shell = Shell::with_settings(
+        FakePlatform::new(),
+        Settings::default(),
+        Some(settings_path),
+    );
+
+    shell.handle(ShellEvent::Settings);
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "YouTube".to_string(),
+        target: "https://www.youtube.com".to_string(),
+    });
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "youtube".to_string(),
+        target: "https://other.example".to_string(),
+    });
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "Other".to_string(),
+        target: "https://www.youtube.com".to_string(),
+    });
+
+    assert_eq!(
+        shell.platform().favorites.len(),
+        1,
+        "name and target stay unique"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&favorites_path).expect("favorites file"),
+        "url\tYouTube\thttps://www.youtube.com\n",
+        "adding persists immediately"
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Favorite);
+    assert_eq!(shell.platform().rows[0].title, "YouTube");
+
+    shell.handle(ShellEvent::FavoriteRemoved(0));
+    assert!(shell.platform().favorites.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&favorites_path).expect("favorites file"),
+        "",
+        "removing persists immediately"
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::Hotkey);
+    assert!(shell
+        .platform()
+        .rows
+        .iter()
+        .all(|row| row.kind != RowKind::Favorite));
+
+    std::fs::remove_file(&favorites_path).ok();
+    std::fs::remove_file(folder.join("settings.conf")).ok();
+    std::fs::remove_dir(&folder).ok();
+}
+
 fn fs_remove(path: &std::path::Path) {
     std::fs::remove_file(path).ok();
 }
@@ -1188,4 +1285,182 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     assert!(notice.contains("API key"), "{notice}");
     assert!(!shell.platform().result_can_replace);
     assert!(chat.calls().is_empty(), "nothing is sent without a key");
+}
+
+fn program(name: &str, target: &str) -> Program {
+    Program {
+        name: name.to_string(),
+        target: LaunchTarget::Path(PathBuf::from(target)),
+        icon: None,
+    }
+}
+
+fn current_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_empty_bar_lists_favorites_and_a_download_on_the_first_paint_without_a_tick() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-empty-bar-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.conf");
+    let favorites = folder.join("favorites.tsv");
+    std::fs::write(&favorites, "url\tYouTube\thttps://www.youtube.com\n").unwrap();
+
+    let mut platform = FakePlatform::new();
+    platform.downloads = vec![DownloadCandidate {
+        path: PathBuf::from("C:/Users/kevin/Downloads/report.pdf"),
+        size: 1_024,
+        modified_ms: current_millis() - 60_000,
+    }];
+    let mut shell = Shell::with_settings(platform, Settings::default(), Some(path.clone()));
+
+    shell.handle(ShellEvent::Hotkey);
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows[0].kind, RowKind::Favorite);
+    assert_eq!(rows[0].title, "YouTube");
+    assert_eq!(rows[1].kind, RowKind::Download);
+    assert_eq!(rows[1].title, "report.pdf");
+    assert!(rows[1].icon.is_some());
+    assert_eq!(rows.last().unwrap().kind, RowKind::AskAi);
+    assert_eq!(shell.platform().selected, 0);
+
+    std::fs::remove_file(&favorites).ok();
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_dir(&folder).ok();
+}
+
+#[test]
+fn typing_a_program_opens_it_with_enter_and_it_appears_in_recents() {
+    let mut platform = FakePlatform::new();
+    platform.programs = vec![
+        program("Visual Studio Code", "C:/Program Files/Code/Code.exe"),
+        program("Editor", "C:/Editor/editor.exe"),
+    ];
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("visual".to_string()));
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(
+        shell.platform().opened,
+        [LaunchTarget::Path(PathBuf::from(
+            "C:/Program Files/Code/Code.exe"
+        ))]
+    );
+    assert!(!shell.bar_visible());
+
+    shell.handle(ShellEvent::Hotkey);
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
+    assert_eq!(shell.platform().rows[0].subtitle, "Program");
+}
+
+#[test]
+fn a_newly_installed_program_is_refreshed_without_reloading_the_toolkit() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::AskAi);
+
+    shell.handle(ShellEvent::Hotkey);
+    shell
+        .platform_mut()
+        .programs
+        .push(program("Editor", "C:/Editor/editor.exe"));
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Editor");
+}
+
+#[test]
+fn a_foreground_switch_adds_the_app_to_recents_in_memory() {
+    let mut platform = FakePlatform::new();
+    platform.foreground = Some(PathBuf::from("C:/Apps/Code.exe"));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Tick);
+    shell.handle(ShellEvent::Hotkey);
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows[0].kind, RowKind::Program);
+    assert_eq!(rows[0].title, "Code");
+    assert_eq!(rows[0].subtitle, "Program");
+    let row_count = rows.len();
+
+    shell.handle(ShellEvent::Tick);
+    assert_eq!(
+        shell.platform().rows.len(),
+        row_count,
+        "the same app is not duplicated in Recents"
+    );
+}
+
+#[test]
+fn a_partial_download_never_reaches_the_empty_bar() {
+    let mut platform = FakePlatform::new();
+    platform.downloads = vec![
+        DownloadCandidate {
+            path: PathBuf::from("C:/Downloads/movie.mp4.crdownload"),
+            size: 10,
+            modified_ms: current_millis() - 60_000,
+        },
+        DownloadCandidate {
+            path: PathBuf::from("C:/Downloads/movie.mp4"),
+            size: 10,
+            modified_ms: current_millis() - 60_000,
+        },
+    ];
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Hotkey);
+
+    assert!(shell
+        .platform()
+        .rows
+        .iter()
+        .all(|row| row.kind != RowKind::Download || row.title == "movie.mp4"));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Download);
+}
+
+#[test]
+fn enter_on_a_favorite_url_opens_it_and_keeps_it_first_in_the_empty_bar() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-favorite-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.conf");
+    std::fs::write(
+        folder.join("favorites.tsv"),
+        "url\tYouTube\thttps://www.youtube.com\n",
+    )
+    .unwrap();
+    let mut shell = Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path));
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(
+        shell.platform().opened,
+        [LaunchTarget::Url("https://www.youtube.com".to_string())]
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Favorite);
+    assert_eq!(shell.platform().rows[0].title, "YouTube");
+
+    std::fs::remove_file(folder.join("favorites.tsv")).ok();
+    std::fs::remove_file(folder.join("settings.conf")).ok();
+    std::fs::remove_dir(&folder).ok();
 }

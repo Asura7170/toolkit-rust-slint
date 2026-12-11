@@ -7,7 +7,7 @@ use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
 use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
 use toolkit::settings::Settings;
-use toolkit::{LlmServices, Shell, ShellPlatform};
+use toolkit::{LlmServices, Shell, ShellEvent, ShellPlatform};
 
 fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
@@ -32,6 +32,7 @@ fn main() -> Result<(), slint::PlatformError> {
 
     let receiver = GlobalHotKeyEvent::receiver().clone();
     let weak = Rc::downgrade(&shell);
+    let mut ticks = 0u32;
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
@@ -50,6 +51,11 @@ fn main() -> Result<(), slint::PlatformError> {
             }
             shell.tick(Instant::now());
             shell.poll();
+            ticks += 1;
+            if ticks >= 40 {
+                ticks = 0;
+                shell.handle(ShellEvent::Tick);
+            }
         },
     );
 

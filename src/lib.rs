@@ -6,7 +6,9 @@ pub mod colors;
 pub mod desktop;
 pub mod emoji;
 pub mod hotkeys;
+pub mod library;
 pub mod llm;
+pub mod programs;
 pub mod routing;
 pub mod selection;
 pub mod settings;
@@ -14,15 +16,18 @@ pub mod timer;
 #[cfg(windows)]
 pub mod win_selection;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use actions::Action;
 use hotkeys::{Chord, Hotkeys};
+use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
-use routing::{Router, Row, RowAction, RowKind};
+use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{Point, SelectionProbe, Target};
 use settings::Keywords;
 
@@ -94,10 +99,22 @@ pub trait ShellPlatform: SelectionProbe {
     /// Shows an on-screen alert when a Timer finishes.
     fn show_timer_alert(&mut self, message: &str);
     fn show_settings(&mut self, settings: &settings::Settings);
+    /// Shows the saved Favorites in Settings.
+    fn show_favorites(&mut self, favorites: &[library::Favorite]);
     fn show_llm_status(&mut self, text: &str);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
+    /// Rescans the platform program inventory; the Bar calls it on every open.
+    fn refresh_programs(&mut self) -> Vec<programs::Program>;
+    /// The current files in the Downloads folder, partial artifacts included.
+    fn download_candidates(&mut self) -> Vec<library::DownloadCandidate>;
+    /// Opens a program, file or website through the shell.
+    fn open_item(&mut self, target: &LaunchTarget);
+    /// The process behind the current foreground window, when Windows exposes it.
+    fn foreground_app(&mut self) -> Option<PathBuf>;
+    /// Clears the text in the Bar after an item opens.
+    fn clear_query(&mut self);
     fn quit(&mut self);
 }
 
@@ -127,6 +144,10 @@ pub enum ShellEvent {
         selection_mode: String,
         selected_text: String,
     },
+    /// A Favorite was added in Settings.
+    FavoriteAdded { name: String, target: String },
+    /// A Favorite was removed in Settings.
+    FavoriteRemoved(usize),
     /// The LLM endpoint, model and key were saved from Settings.
     LlmSaved {
         endpoint: String,
@@ -151,6 +172,8 @@ pub enum ShellEvent {
     ResultReplace,
     /// The result window was closed.
     ResultClosed,
+    /// The resident tick: foreground-window tracking and download refreshes.
+    Tick,
     /// Quit was requested from the tray.
     Quit,
 }
@@ -174,6 +197,9 @@ pub struct Shell<P: ShellPlatform> {
     settings: settings::Settings,
     settings_path: Option<PathBuf>,
     rows: Vec<Row>,
+    library: Rc<RefCell<Library>>,
+    query: String,
+    last_foreground: Option<PathBuf>,
     timer: Option<crate::timer::Countdown>,
     last_query: String,
     api_key: Option<String>,
@@ -211,13 +237,21 @@ impl<P: ShellPlatform> Shell<P> {
         if let Err(error) = platform.register_hotkeys(&settings.hotkeys) {
             eprintln!("the global hotkeys are unavailable: {error}");
         }
-        let router = Router::new(settings.keywords.clone());
+        let favorites = settings_path
+            .as_deref()
+            .map(|path| Favorites::load(&favorites_path(path)))
+            .unwrap_or_default();
+        let library = Rc::new(RefCell::new(Library::new(favorites)));
+        let router = Router::with_library(settings.keywords.clone(), library.clone());
         Self {
             platform,
             router,
+            library,
             settings,
             settings_path,
             rows: Vec::new(),
+            query: String::new(),
+            last_foreground: None,
             timer: None,
             last_query: String::new(),
             api_key: llm.api_key,
@@ -240,10 +274,16 @@ impl<P: ShellPlatform> Shell<P> {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 } else {
+                    self.query.clear();
+                    self.last_query.clear();
+                    self.platform.clear_query();
                     self.platform.show_bar();
                     let (width, _) = self.platform.bar_size();
                     let position = top_center_position(self.platform.work_area(), width);
                     self.platform.move_bar(position);
+                    self.refresh_programs();
+                    self.refresh_downloads();
+                    self.display_current();
                 }
             }
             ShellEvent::SelectionModeHotkey => {
@@ -276,18 +316,32 @@ impl<P: ShellPlatform> Shell<P> {
                     self.platform.hide_bar();
                 }
                 self.platform.show_settings(&self.settings);
+                self.show_favorites();
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
-                self.last_query = text.trim().to_string();
-                let routed = self.router.route(&text);
-                self.rows = routed.rows;
-                self.platform.display_results(&self.rows, routed.selected);
+                self.query = text;
+                self.last_query = self.query.trim().to_string();
+                self.display_current();
             }
             ShellEvent::Activate(index) => {
                 if let Some(row) = self.rows.get(index) {
                     match &row.action {
                         RowAction::Copy(text) => self.platform.copy_text(text),
+                        RowAction::Open(target) => {
+                            let item = LibraryItem {
+                                kind: row.kind,
+                                title: row.title.clone(),
+                                subtitle: row.subtitle.clone(),
+                                target: target.clone(),
+                                icon: row.icon.clone(),
+                            };
+                            self.library.borrow_mut().record(item);
+                            self.platform.open_item(target);
+                            self.platform.hide_bar();
+                            self.query.clear();
+                            self.platform.clear_query();
+                        }
                         RowAction::Insert(text) => {
                             if !self.platform.insert_text(text) {
                                 self.platform.copy_text(text);
@@ -337,6 +391,30 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.settings.hotkeys = hotkeys;
                 self.save_settings();
+            }
+            ShellEvent::FavoriteAdded { name, target } => {
+                let (name, target) = (name.trim(), target.trim());
+                if name.is_empty() || target.is_empty() {
+                    return;
+                }
+                let target = if target.starts_with("http://") || target.starts_with("https://") {
+                    LaunchTarget::Url(target.to_string())
+                } else {
+                    LaunchTarget::Path(PathBuf::from(target))
+                };
+                let added = self.library.borrow_mut().add_favorite(Favorite {
+                    name: name.to_string(),
+                    target,
+                });
+                if added {
+                    self.favorites_changed();
+                }
+            }
+            ShellEvent::FavoriteRemoved(index) => {
+                let removed = self.library.borrow_mut().remove_favorite(index);
+                if removed {
+                    self.favorites_changed();
+                }
             }
             ShellEvent::LlmSaved {
                 endpoint,
@@ -418,8 +496,65 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.hide_result();
                 self.result = None;
             }
+            ShellEvent::Tick => {
+                self.poll_foreground();
+                if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
+                {
+                    self.display_current();
+                }
+            }
             ShellEvent::Quit => self.platform.quit(),
         }
+    }
+
+    fn refresh_programs(&mut self) {
+        let programs = self.platform.refresh_programs();
+        self.library.borrow_mut().set_programs(programs);
+    }
+
+    fn show_favorites(&mut self) {
+        let favorites = self.library.borrow().favorites().to_vec();
+        self.platform.show_favorites(&favorites);
+    }
+
+    fn favorites_changed(&mut self) {
+        let Some(settings_path) = &self.settings_path else {
+            self.show_favorites();
+            return;
+        };
+        let path = favorites_path(settings_path);
+        if let Err(error) = self.library.borrow().save_favorites(&path) {
+            eprintln!("could not save the Favorites: {error}");
+        }
+        self.show_favorites();
+        if self.platform.bar_visible() && self.query.is_empty() {
+            self.display_current();
+        }
+    }
+
+    /// Returns whether new downloads were recorded.
+    fn refresh_downloads(&mut self) -> bool {
+        let candidates = self.platform.download_candidates();
+        self.library
+            .borrow_mut()
+            .refresh_downloads(candidates, unix_millis())
+    }
+
+    fn poll_foreground(&mut self) {
+        let Some(path) = self.platform.foreground_app() else {
+            return;
+        };
+        if self.last_foreground.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        self.library.borrow_mut().record_foreground(&path);
+        self.last_foreground = Some(path);
+    }
+
+    fn display_current(&mut self) {
+        let routed = self.router.route(&self.query);
+        self.rows = routed.rows;
+        self.platform.display_results(&self.rows, routed.selected);
     }
 
     /// Advances the resident clock; a finished Timer alerts once.
@@ -688,4 +823,15 @@ impl<P: ShellPlatform> Shell<P> {
     pub fn settings(&self) -> &settings::Settings {
         &self.settings
     }
+}
+
+fn favorites_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("favorites.tsv")
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
 }
