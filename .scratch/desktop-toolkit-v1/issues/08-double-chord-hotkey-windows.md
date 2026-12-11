@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Selection Popup with Actions on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Ctrl+C copies normally; a second Ctrl+C within the window opens the Popup and the second copy does not happen
-- [ ] Holding Ctrl+C down (auto-repeat) never counts as a double
-- [ ] The window is adjustable 200-500 ms in Settings and applies immediately
-- [ ] No keystroke content is logged or persisted anywhere (verified by code inspection against the callback)
-- [ ] Settings and first use warn that the hook observes keystrokes and that elevated windows/lock screen are out of scope
+- [x] Ctrl+C copies normally; a second Ctrl+C within the window opens the Popup and the second copy does not happen
+- [x] Holding Ctrl+C down (auto-repeat) never counts as a double
+- [x] The window is adjustable 200-500 ms in Settings and applies immediately
+- [x] No keystroke content is logged or persisted anywhere (verified by code inspection against the callback)
+- [x] Settings and first use warn that the hook observes keystrokes and that elevated windows/lock screen are out of scope
