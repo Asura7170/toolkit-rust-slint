@@ -2,12 +2,14 @@ slint::include_modules!();
 
 pub mod actions;
 pub mod calculator;
+pub mod capture;
 pub mod colors;
 pub mod desktop;
 pub mod emoji;
 pub mod hotkeys;
 pub mod library;
 pub mod llm;
+pub mod ocr;
 pub mod programs;
 pub mod routing;
 pub mod selection;
@@ -24,9 +26,11 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use actions::Action;
+use capture::Capture;
 use hotkeys::{Chord, Hotkeys};
 use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
+use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{Point, SelectionProbe, Target};
 use settings::Keywords;
@@ -74,8 +78,9 @@ pub trait ShellPlatform: SelectionProbe {
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent>;
     /// Installs or removes the mouse hook that tracks a drag in Selection mode.
     fn set_selection_mode(&mut self, active: bool);
-    /// Shows the Popup with these Action names near the point.
-    fn show_popup(&mut self, actions: &[String], at: Point);
+    /// Shows the Popup with these Action names near the point; disabled
+    /// entries stay visible but cannot fire.
+    fn show_popup(&mut self, actions: &[String], enabled: &[bool], at: Point);
     fn hide_popup(&mut self);
     fn popup_visible(&self) -> bool;
     /// Shows the result window; Replace is visible only when `can_replace`.
@@ -83,6 +88,11 @@ pub trait ShellPlatform: SelectionProbe {
     fn set_result_status(&mut self, text: &str);
     fn hide_result(&mut self);
     fn result_visible(&self) -> bool;
+    /// Grabs the virtual screen and shows the full-screen Selection mode
+    /// surface; false when the screen could not be captured.
+    fn begin_capture(&mut self) -> bool;
+    /// Copies the delimited Capture image to the Clipboard.
+    fn copy_image(&mut self, capture: &Capture) -> bool;
 
     fn show_bar(&mut self);
     fn hide_bar(&mut self);
@@ -102,6 +112,8 @@ pub trait ShellPlatform: SelectionProbe {
     /// Shows the saved Favorites in Settings.
     fn show_favorites(&mut self, favorites: &[library::Favorite]);
     fn show_llm_status(&mut self, text: &str);
+    /// Updates the OCR section: the active size, the downloaded sizes and a status line.
+    fn show_ocr_models(&mut self, models: &Models, status: &str);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -125,6 +137,10 @@ pub enum ShellEvent {
     SelectionModeHotkey,
     /// The selected-text hotkey fired for text already selected in any app.
     SelectedTextHotkey,
+    /// The Capture hotkey fired: grab the screen and start Selection mode.
+    CaptureHotkey,
+    /// The user finished delimiting a Capture; where the Popup opens.
+    CaptureDelimited { capture: Capture, at: Point },
     /// Escape was pressed inside the Bar or the Popup.
     Escape,
     /// The Bar lost the foreground.
@@ -139,10 +155,11 @@ pub enum ShellEvent {
     Activate(usize),
     /// A keyword was edited in Settings.
     KeywordsChanged(Keywords),
-    /// The two Popup hotkeys were edited in Settings.
+    /// The global hotkeys were edited in Settings.
     HotkeysChanged {
         selection_mode: String,
         selected_text: String,
+        capture: String,
     },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
@@ -166,6 +183,17 @@ pub enum ShellEvent {
     PopupDismissed,
     /// The background Action request finished.
     ActionAnswered(Result<String, LlmError>),
+    /// The background Capture OCR (and optional translation) finished.
+    CaptureAnswered(Result<String, String>),
+    /// A model download was requested in Settings.
+    OcrDownload(OcrModel),
+    /// The background model download finished.
+    OcrDownloaded {
+        model: OcrModel,
+        result: Result<(), String>,
+    },
+    /// The active OCR model was chosen in Settings.
+    OcrModelChanged(OcrModel),
     /// Copy was pressed in the result window.
     ResultCopy,
     /// Replace was pressed in the result window.
@@ -213,7 +241,15 @@ pub struct Shell<P: ShellPlatform> {
     actions: Vec<Action>,
     pending_action: Option<Receiver<Result<String, LlmError>>>,
     result: Option<ActionResult>,
+    ocr: Arc<dyn OcrEngine>,
+    models: Models,
+    pending_capture: Option<Capture>,
+    pending_capture_ocr: Option<Receiver<Result<String, String>>>,
+    pending_download: Option<(OcrModel, Receiver<Result<(), String>>)>,
 }
+
+/// The Popup captions a finished Capture shows, in action order.
+pub const CAPTURE_ACTIONS: [&str; 4] = ["OCR", "Translate", "Copy image", "Listen"];
 
 impl<P: ShellPlatform> Shell<P> {
     pub fn new(platform: P) -> Self {
@@ -265,7 +301,24 @@ impl<P: ShellPlatform> Shell<P> {
             actions: actions::shipped_actions(),
             pending_action: None,
             result: None,
+            ocr: Arc::new(ocr::UnavailableOcr),
+            models: Models::default(),
+            pending_capture: None,
+            pending_capture_ocr: None,
+            pending_download: None,
         }
+    }
+
+    /// Replaces the OCR engine; main wires the oar-ocr one, tests a fake.
+    pub fn with_ocr_engine(mut self, engine: Arc<dyn OcrEngine>) -> Self {
+        self.ocr = engine;
+        self
+    }
+
+    /// Replaces the detected model availability; main reads the user cache.
+    pub fn with_models(mut self, models: Models) -> Self {
+        self.models = models;
+        self
     }
 
     pub fn handle(&mut self, event: ShellEvent) {
@@ -298,6 +351,33 @@ impl<P: ShellPlatform> Shell<P> {
                 let point = self.platform.cursor();
                 self.open_popup_at(point);
             }
+            ShellEvent::CaptureHotkey => {
+                if self.platform.bar_visible() {
+                    self.platform.hide_bar();
+                }
+                self.dismiss_popup();
+                self.exit_selection_mode();
+                self.pending_capture_ocr = None;
+                if !self.platform.begin_capture() {
+                    self.result = Some(ActionResult {
+                        answer: "The screen could not be captured.".to_string(),
+                        selection: None,
+                    });
+                    self.platform.set_result_status("");
+                    self.platform
+                        .show_result("The screen could not be captured.", false);
+                }
+            }
+            ShellEvent::CaptureDelimited { capture, at } => {
+                self.pending = None;
+                self.pending_capture = Some(capture);
+                let actions: Vec<String> = CAPTURE_ACTIONS
+                    .iter()
+                    .map(|name| name.to_string())
+                    .collect();
+                let enabled = [true, true, true, false];
+                self.platform.show_popup(&actions, &enabled, at);
+            }
             ShellEvent::Escape => {
                 if self.platform.popup_visible() {
                     self.dismiss_popup();
@@ -317,6 +397,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.platform.show_settings(&self.settings);
                 self.show_favorites();
+                self.show_ocr_models("");
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
@@ -370,16 +451,20 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::HotkeysChanged {
                 selection_mode,
                 selected_text,
+                capture,
             } => {
-                let (Some(selection_mode), Some(selected_text)) =
-                    (Chord::parse(&selection_mode), Chord::parse(&selected_text))
-                else {
+                let (Some(selection_mode), Some(selected_text), Some(capture)) = (
+                    Chord::parse(&selection_mode),
+                    Chord::parse(&selected_text),
+                    Chord::parse(&capture),
+                ) else {
                     eprintln!("ignored hotkey chords that are not supported");
                     return;
                 };
                 let hotkeys = Hotkeys {
                     selection_mode,
                     selected_text,
+                    capture,
                 };
                 let previous = self.settings.hotkeys.clone();
                 if let Err(error) = self.platform.register_hotkeys(&hotkeys) {
@@ -482,9 +567,35 @@ impl<P: ShellPlatform> Shell<P> {
                 };
                 self.platform.show_llm_status(&status);
             }
-            ShellEvent::PopupAction(index) => self.run_action(index),
+            ShellEvent::PopupAction(index) => {
+                if self.pending_capture.is_some() {
+                    self.run_capture_action(index);
+                } else {
+                    self.run_action(index);
+                }
+            }
             ShellEvent::PopupDismissed => self.dismiss_popup(),
             ShellEvent::ActionAnswered(result) => self.show_action_result(result),
+            ShellEvent::CaptureAnswered(result) => self.show_capture_answer(result),
+            ShellEvent::OcrDownload(model) => self.start_download(model),
+            ShellEvent::OcrDownloaded { model, result } => match result {
+                Ok(()) => {
+                    self.models.mark_downloaded(model);
+                    self.show_ocr_models(&format!(
+                        "The {} model is downloaded and verified.",
+                        model.as_str()
+                    ));
+                }
+                Err(error) => self.show_ocr_models(&error),
+            },
+            ShellEvent::OcrModelChanged(model) => match self.models.switch(model) {
+                Ok(()) => {
+                    self.settings.ocr_model = model;
+                    self.save_settings();
+                    self.show_ocr_models(&format!("The {} model is now active.", model.as_str()));
+                }
+                Err(error) => self.show_ocr_models(&error),
+            },
             ShellEvent::ResultCopy => {
                 if let Some(result) = &self.result {
                     self.platform.copy_text(&result.answer);
@@ -588,6 +699,20 @@ impl<P: ShellPlatform> Shell<P> {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
+        if let Some(receiver) = self.pending_capture_ocr.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::CaptureAnswered(result)),
+                Err(TryRecvError::Empty) => self.pending_capture_ocr = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some((model, receiver)) = self.pending_download.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::OcrDownloaded { model, result }),
+                Err(TryRecvError::Empty) => self.pending_download = Some((model, receiver)),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
 
         if self.selection_mode {
             if let Some(point) = self.platform.take_selection_release() {
@@ -612,17 +737,20 @@ impl<P: ShellPlatform> Shell<P> {
             target,
             point,
         });
+        self.pending_capture = None;
         let names: Vec<String> = self
             .actions
             .iter()
             .map(|action| action.name.clone())
             .collect();
-        self.platform.show_popup(&names, point);
+        let enabled = vec![true; names.len()];
+        self.platform.show_popup(&names, &enabled, point);
     }
 
     fn dismiss_popup(&mut self) {
         self.platform.hide_popup();
         self.pending = None;
+        self.pending_capture = None;
         self.exit_selection_mode();
     }
 
@@ -729,6 +857,124 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
+    fn show_ocr_models(&mut self, status: &str) {
+        self.platform.show_ocr_models(&self.models, status);
+    }
+
+    fn start_download(&mut self, model: OcrModel) {
+        if model.is_bundled() {
+            self.show_ocr_models("The small model is already bundled.");
+            return;
+        }
+        if self.pending_download.is_some() {
+            return;
+        }
+        self.show_ocr_models(&format!("Downloading the {} model...", model.as_str()));
+        let engine = Arc::clone(&self.ocr);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(engine.download(model));
+        });
+        self.pending_download = Some((model, receiver));
+    }
+
+    fn run_capture_action(&mut self, index: usize) {
+        let Some(capture) = self.pending_capture.take() else {
+            return;
+        };
+        self.platform.hide_popup();
+        match index {
+            0 => self.start_capture_ocr(capture, false),
+            1 => self.start_capture_ocr(capture, true),
+            2 if !self.platform.copy_image(&capture) => {
+                let answer = "The Capture could not be copied.".to_string();
+                self.result = Some(ActionResult {
+                    answer: answer.clone(),
+                    selection: None,
+                });
+                self.platform.set_result_status("");
+                self.platform.show_result(&answer, false);
+            }
+            2 => {}
+            _ => {}
+        }
+    }
+
+    /// OCR runs on a background thread; Translate then sends the OCR text
+    /// through the configured LLM, exactly like a text selection Action.
+    fn start_capture_ocr(&mut self, capture: Capture, translate: bool) {
+        let translate_action = if translate {
+            if let Some(issue) = self.setup_issue() {
+                self.result = Some(ActionResult {
+                    answer: issue.clone(),
+                    selection: None,
+                });
+                self.platform.set_result_status("");
+                self.platform.show_result(&issue, false);
+                return;
+            }
+            self.actions
+                .iter()
+                .find(|action| action.name == "Translate")
+                .cloned()
+        } else {
+            None
+        };
+        if translate && translate_action.is_none() {
+            self.platform
+                .show_result("The Translate Action is not available.", false);
+            return;
+        }
+
+        let model = self.models.active;
+        let ocr = Arc::clone(&self.ocr);
+        let client = Arc::clone(&self.client);
+        let config = self.settings.llm.clone();
+        let key = self.api_key.clone().unwrap_or_default();
+        self.platform.set_result_status("");
+        self.platform.show_result(
+            if translate {
+                "Reading the Capture, then translating..."
+            } else {
+                "Reading the Capture..."
+            },
+            false,
+        );
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let text = match ocr.recognize(&capture, model) {
+                Ok(text) => text,
+                Err(error) => {
+                    let _ = sender.send(Err(error.message()));
+                    return;
+                }
+            };
+            let answer = match translate_action {
+                Some(action) => client
+                    .chat(&config, &key, &action.prompt(&text))
+                    .map_err(|error| error.message()),
+                None => Ok(text),
+            };
+            let _ = sender.send(answer);
+        });
+        self.pending_capture_ocr = Some(receiver);
+    }
+
+    fn show_capture_answer(&mut self, result: Result<String, String>) {
+        let answer = match result {
+            Ok(text) if !text.trim().is_empty() => text.trim().to_string(),
+            Ok(_) => "No text was found in the Capture.".to_string(),
+            Err(message) => message,
+        };
+        self.result = Some(ActionResult {
+            answer: answer.clone(),
+            selection: None,
+        });
+        self.platform.set_result_status("");
+        self.platform.show_result(&answer, false);
+    }
+
     fn save_settings(&self) {
         if let Some(path) = &self.settings_path {
             if let Err(error) = self.settings.save(path) {
@@ -822,6 +1068,10 @@ impl<P: ShellPlatform> Shell<P> {
 
     pub fn settings(&self) -> &settings::Settings {
         &self.settings
+    }
+
+    pub fn models(&self) -> &Models {
+        &self.models
     }
 }
 

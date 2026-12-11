@@ -79,12 +79,14 @@ fn normalize_key(token: &str) -> Option<String> {
     (1..=12).contains(&number).then_some(token)
 }
 
-/// The two hotkeys introduced with the Popup. The Bar hotkey stays Alt+Space
-/// until the configurable-hotkeys ticket; these live in Settings now.
+/// The global chords introduced with the Popup and the Capture. The Bar
+/// hotkey stays Alt+Space until the configurable-hotkeys ticket; these live
+/// in Settings now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hotkeys {
     pub selection_mode: Chord,
     pub selected_text: Chord,
+    pub capture: Chord,
 }
 
 impl Default for Hotkeys {
@@ -92,6 +94,7 @@ impl Default for Hotkeys {
         Self {
             selection_mode: chord(true, true, false, false, "Q"),
             selected_text: chord(true, true, false, false, "W"),
+            capture: chord(true, true, false, false, "X"),
         }
     }
 }
@@ -184,8 +187,12 @@ mod tests {
         let hotkeys = Hotkeys::default();
         assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
         assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
+        assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+X");
         assert_ne!(hotkeys.selection_mode.to_text(), "Alt+Space");
         assert_ne!(hotkeys.selected_text.to_text(), "Alt+Space");
+        assert_ne!(hotkeys.capture.to_text(), "Alt+Space");
         assert_ne!(hotkeys.selection_mode, hotkeys.selected_text);
+        assert_ne!(hotkeys.capture, hotkeys.selected_text);
+        assert_ne!(hotkeys.capture, hotkeys.selection_mode);
     }
 }

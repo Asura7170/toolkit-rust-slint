@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::llm::LlmConfig;
+use crate::ocr::OcrModel;
 
 /// The Bar mode keywords. Each is matched exactly as the first token followed
 /// by a space; an empty keyword disables its mode.
@@ -71,6 +72,7 @@ pub struct Settings {
     pub keywords: Keywords,
     pub hotkeys: Hotkeys,
     pub llm: LlmConfig,
+    pub ocr_model: OcrModel,
 }
 
 impl Settings {
@@ -91,6 +93,18 @@ impl Settings {
                 "selected_text_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.selected_text = chord;
+                    }
+                    continue;
+                }
+                "capture_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.capture = chord;
+                    }
+                    continue;
+                }
+                "ocr_model" => {
+                    if let Some(model) = OcrModel::parse(value) {
+                        settings.ocr_model = model;
                     }
                     continue;
                 }
@@ -117,7 +131,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nendpoint={}\nmodel={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nendpoint={}\nmodel={}\nocr_model={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -126,8 +140,10 @@ impl Settings {
             keywords.capture,
             self.hotkeys.selection_mode.to_text(),
             self.hotkeys.selected_text.to_text(),
+            self.hotkeys.capture.to_text(),
             self.llm.endpoint,
             self.llm.model,
+            self.ocr_model.as_str(),
         )
     }
 
@@ -252,6 +268,7 @@ mod tests {
             hotkeys: crate::hotkeys::Hotkeys {
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
+                capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
             },
             ..Settings::default()
         };
@@ -262,6 +279,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("selected_text_hotkey=Alt+Win+1"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Shift+8"), "{text}");
         assert_eq!(Settings::from_text(&text), settings);
     }
 
@@ -272,6 +290,7 @@ mod tests {
 
         assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
         assert!(text.contains("selected_text_hotkey=Ctrl+Alt+W"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Alt+X"), "{text}");
         assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
         assert_eq!(
             Settings::from_text("emoji=e\n").hotkeys,
@@ -282,7 +301,7 @@ mod tests {
     #[test]
     fn an_unparseable_hotkey_line_falls_back_to_its_default() {
         let settings = Settings::from_text(
-            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\n",
+            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\ncapture_hotkey=\n",
         );
 
         assert_eq!(
@@ -303,6 +322,19 @@ mod tests {
         };
 
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn the_ocr_model_round_trips_and_an_unknown_name_keeps_small() {
+        let settings = Settings {
+            ocr_model: crate::ocr::OcrModel::Medium,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+        assert_eq!(
+            Settings::from_text("ocr_model=huge\n").ocr_model,
+            crate::ocr::OcrModel::Small
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
 use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
+use toolkit::ocr::{Models, OarOcrEngine};
 use toolkit::settings::Settings;
 use toolkit::{LlmServices, Shell, ShellEvent, ShellPlatform};
 
@@ -13,21 +14,26 @@ fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
     let settings_path = Settings::default_path();
     let settings = Settings::load(&settings_path);
+    let models = Models::detect(settings.ocr_model, toolkit::ocr::cache_has);
     let credentials = WindowsCredentials::new();
     let api_key = credentials.get().unwrap_or_else(|error| {
         eprintln!("could not read the API key: {error}");
         None
     });
-    let shell = Rc::new(RefCell::new(Shell::with_llm(
-        desktop,
-        settings,
-        Some(settings_path),
-        LlmServices {
-            client: Arc::new(UreqChatClient::new(Duration::from_secs(15))),
-            credentials: Box::new(credentials),
-            api_key,
-        },
-    )));
+    let shell = Rc::new(RefCell::new(
+        Shell::with_llm(
+            desktop,
+            settings,
+            Some(settings_path),
+            LlmServices {
+                client: Arc::new(UreqChatClient::new(Duration::from_secs(15))),
+                credentials: Box::new(credentials),
+                api_key,
+            },
+        )
+        .with_ocr_engine(Arc::new(OarOcrEngine::new()))
+        .with_models(models),
+    ));
     shell.borrow().platform().wire(Rc::downgrade(&shell));
 
     let receiver = GlobalHotKeyEvent::receiver().clone();

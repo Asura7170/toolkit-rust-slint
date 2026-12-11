@@ -2,9 +2,11 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use toolkit::capture::Capture;
 use toolkit::hotkeys::{Chord, Hotkeys};
 use toolkit::library::{DownloadCandidate, Favorite};
 use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
+use toolkit::ocr::{Models, OcrEngine, OcrError, OcrModel};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
 use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
@@ -33,7 +35,13 @@ struct FakePlatform {
     selection_mode: bool,
     popup_visible: bool,
     popup_actions: Vec<String>,
+    popup_enabled: Vec<bool>,
     popup_point: Option<Point>,
+    capture_started: bool,
+    capture_available: bool,
+    copied_images: Vec<Capture>,
+    image_copy_works: bool,
+    ocr_shown: Vec<(Models, String)>,
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
@@ -87,7 +95,13 @@ impl FakePlatform {
             selection_mode: false,
             popup_visible: false,
             popup_actions: Vec::new(),
+            popup_enabled: Vec::new(),
             popup_point: None,
+            capture_started: false,
+            capture_available: true,
+            copied_images: Vec::new(),
+            image_copy_works: true,
+            ocr_shown: Vec::new(),
             result_visible: false,
             result_text: None,
             result_can_replace: false,
@@ -121,6 +135,13 @@ impl FakePlatform {
         }
     }
 
+    fn last_ocr_status(&self) -> &str {
+        self.ocr_shown
+            .last()
+            .map(|(_, status)| status.as_str())
+            .unwrap_or("")
+    }
+
     fn last_llm_status(&self) -> &str {
         self.llm_status.last().map(String::as_str).unwrap_or("")
     }
@@ -147,9 +168,10 @@ impl ShellPlatform for FakePlatform {
         }
     }
 
-    fn show_popup(&mut self, actions: &[String], at: Point) {
+    fn show_popup(&mut self, actions: &[String], enabled: &[bool], at: Point) {
         self.popup_visible = true;
         self.popup_actions = actions.to_vec();
+        self.popup_enabled = enabled.to_vec();
         self.popup_point = Some(at);
     }
 
@@ -177,6 +199,19 @@ impl ShellPlatform for FakePlatform {
 
     fn result_visible(&self) -> bool {
         self.result_visible
+    }
+
+    fn begin_capture(&mut self) -> bool {
+        self.capture_started = true;
+        self.capture_available
+    }
+
+    fn copy_image(&mut self, capture: &Capture) -> bool {
+        if !self.image_copy_works {
+            return false;
+        }
+        self.copied_images.push(capture.clone());
+        true
     }
 
     fn show_bar(&mut self) {
@@ -210,6 +245,10 @@ impl ShellPlatform for FakePlatform {
 
     fn show_llm_status(&mut self, text: &str) {
         self.llm_status.push(text.to_string());
+    }
+
+    fn show_ocr_models(&mut self, models: &Models, status: &str) {
+        self.ocr_shown.push((models.clone(), status.to_string()));
     }
 
     fn hide_settings(&mut self) {
@@ -376,6 +415,75 @@ impl CredentialStore for FakeCredentials {
     fn set(&self, secret: &str) -> Result<(), String> {
         *self.0.lock().expect("fake credentials") = Some(secret.to_string());
         Ok(())
+    }
+}
+
+struct FakeOcr {
+    text: Result<String, OcrError>,
+    download: Result<(), String>,
+    calls: Mutex<Vec<(OcrModel, Capture)>>,
+    downloads: Mutex<Vec<OcrModel>>,
+}
+
+impl FakeOcr {
+    fn new(text: &str) -> Arc<Self> {
+        Arc::new(Self {
+            text: Ok(text.to_string()),
+            download: Ok(()),
+            calls: Mutex::new(Vec::new()),
+            downloads: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn failing(error: OcrError) -> Arc<Self> {
+        Arc::new(Self {
+            text: Err(error),
+            download: Ok(()),
+            calls: Mutex::new(Vec::new()),
+            downloads: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn with_download_failure(message: &str) -> Arc<Self> {
+        Arc::new(Self {
+            text: Ok("unused".to_string()),
+            download: Err(message.to_string()),
+            calls: Mutex::new(Vec::new()),
+            downloads: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn calls(&self) -> Vec<(OcrModel, Capture)> {
+        self.calls.lock().expect("fake ocr").clone()
+    }
+
+    fn downloads(&self) -> Vec<OcrModel> {
+        self.downloads.lock().expect("fake downloads").clone()
+    }
+}
+
+impl OcrEngine for FakeOcr {
+    fn recognize(&self, capture: &Capture, model: OcrModel) -> Result<String, OcrError> {
+        self.calls
+            .lock()
+            .expect("fake ocr")
+            .push((model, capture.clone()));
+        self.text.clone()
+    }
+
+    fn download(&self, model: OcrModel) -> Result<(), String> {
+        self.downloads.lock().expect("fake downloads").push(model);
+        self.download.clone()
+    }
+}
+
+fn sample_capture() -> Capture {
+    Capture {
+        width: 2,
+        height: 2,
+        rgba: vec![
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
+        ],
     }
 }
 
@@ -1247,11 +1355,13 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         selection_mode: "Ctrl+Shift+F5".to_string(),
         selected_text: "Alt+Win+1".to_string(),
+        capture: "Ctrl+Shift+8".to_string(),
     });
 
     let expected = Hotkeys {
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
         selected_text: Chord::parse("Alt+Win+1").expect("chord"),
+        capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
     };
     assert_eq!(shell.platform().hotkeys.as_ref(), Some(&expected));
     assert_eq!(Settings::load(&path).hotkeys, expected);
@@ -1259,6 +1369,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         selection_mode: "Q".to_string(),
         selected_text: "Ctrl+Alt+W".to_string(),
+        capture: "Ctrl+Alt+X".to_string(),
     });
     assert_eq!(
         shell.platform().hotkeys.as_ref(),
@@ -1463,4 +1574,315 @@ fn enter_on_a_favorite_url_opens_it_and_keeps_it_first_in_the_empty_bar() {
     std::fs::remove_file(folder.join("favorites.tsv")).ok();
     std::fs::remove_file(folder.join("settings.conf")).ok();
     std::fs::remove_dir(&folder).ok();
+}
+
+#[test]
+fn the_capture_hotkey_grabs_the_screen_and_clears_the_bar_and_popup() {
+    let mut platform = FakePlatform::new();
+    platform.bar_visible = true;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::CaptureHotkey);
+
+    assert!(
+        !shell.platform().bar_visible,
+        "the Bar steps out of the way"
+    );
+    assert!(shell.platform().capture_started);
+    assert!(!shell.platform().popup_visible);
+    assert!(
+        !shell.selection_mode(),
+        "Selection mode waits for the overlay"
+    );
+}
+
+#[test]
+fn a_screen_that_cannot_be_captured_reports_its_failure() {
+    let mut platform = FakePlatform::new();
+    platform.capture_available = false;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::CaptureHotkey);
+
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("The screen could not be captured.")
+    );
+}
+
+#[test]
+fn a_finished_capture_opens_the_popup_with_listen_disabled() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 12, y: 34 },
+    });
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["OCR", "Translate", "Copy image", "Listen"]
+    );
+    assert_eq!(
+        shell.platform().popup_enabled,
+        [true, true, true, false],
+        "Listen waits for ticket 11"
+    );
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 12, y: 34 }));
+}
+
+#[test]
+fn ocr_reads_the_capture_on_a_background_thread_and_shows_the_text() {
+    let ocr = FakeOcr::new("Captured line one.\nCaptured line two.");
+    let mut shell = Shell::new(FakePlatform::new()).with_ocr_engine(ocr.clone());
+    let capture = sample_capture();
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: capture.clone(),
+        at: Point { x: 10, y: 10 },
+    });
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the Popup closes on the action"
+    );
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Reading the Capture...")
+    );
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Reading the Capture...")
+    });
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Captured line one.\nCaptured line two.")
+    );
+    assert!(
+        !shell.platform().result_can_replace,
+        "a Capture result has no Replace"
+    );
+    let calls = ocr.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].0,
+        OcrModel::Small,
+        "the bundled model is the default"
+    );
+    assert_eq!(calls[0].1, capture, "the exact crop reaches OCR");
+}
+
+#[test]
+fn translate_reads_the_capture_then_uses_the_llm_action() {
+    let ocr = FakeOcr::new("Hola desde la Capture.");
+    let chat = FakeChat::new(FakeAnswer::Reply("Hello from the Capture."));
+    let mut shell = shell_with_llm(chat.clone(), Some("sk-test"), FakeCredentials::default())
+        .with_ocr_engine(ocr.clone());
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(1));
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Reading the Capture, then translating...")
+    );
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Reading the Capture, then translating...")
+    });
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Hello from the Capture.")
+    );
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].2,
+        "Translate the following text into English. Reply with the translation only.\n\nHola desde la Capture."
+    );
+}
+
+#[test]
+fn translate_without_a_key_explains_before_reading_the_capture() {
+    let ocr = FakeOcr::new("unused");
+    let chat = FakeChat::new(FakeAnswer::Reply("ignored"));
+    let mut shell =
+        shell_with_llm(chat.clone(), None, FakeCredentials::default()).with_ocr_engine(ocr.clone());
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(1));
+
+    let notice = shell.platform().result_text.clone().expect("notice");
+    assert!(notice.contains("API key"), "{notice}");
+    assert!(!shell.platform().result_can_replace);
+    assert!(ocr.calls().is_empty(), "nothing is read without a key");
+    assert!(chat.calls().is_empty());
+}
+
+#[test]
+fn an_empty_capture_says_no_text_was_found() {
+    let ocr = FakeOcr::failing(OcrError::NoText);
+    let mut shell = Shell::new(FakePlatform::new()).with_ocr_engine(ocr);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Reading the Capture...")
+    });
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("No text was found in the Capture.")
+    );
+}
+
+#[test]
+fn copy_image_puts_the_delimited_capture_on_the_clipboard() {
+    let mut shell = Shell::new(FakePlatform::new());
+    let capture = sample_capture();
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: capture.clone(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(2));
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().copied_images, [capture]);
+    assert!(
+        !shell.platform().result_visible,
+        "no Result window for an image copy"
+    );
+}
+
+#[test]
+fn a_clipboard_that_refuses_the_image_says_so() {
+    let mut platform = FakePlatform::new();
+    platform.image_copy_works = false;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::PopupAction(2));
+
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("The Capture could not be copied.")
+    );
+}
+
+#[test]
+fn escape_closes_the_capture_popup() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::Escape);
+
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn settings_opens_with_the_bundled_ocr_model_selected() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::Settings);
+
+    assert!(shell.platform().settings_visible);
+    let (models, status) = shell.platform().ocr_shown.last().expect("models shown");
+    assert_eq!(models.active, OcrModel::Small);
+    assert!(!models.tiny && !models.medium);
+    assert_eq!(status, "");
+}
+
+#[test]
+fn downloading_tiny_verifies_it_and_marks_it_available_without_switching() {
+    let ocr = FakeOcr::new("unused");
+    let mut shell = Shell::new(FakePlatform::new()).with_ocr_engine(ocr.clone());
+
+    shell.handle(ShellEvent::OcrDownload(OcrModel::Tiny));
+
+    poll_until(&mut shell, |platform| {
+        platform.last_ocr_status().contains("verified")
+    });
+    assert_eq!(ocr.downloads(), [OcrModel::Tiny]);
+    assert!(shell.models().tiny);
+    assert_eq!(
+        shell.models().active,
+        OcrModel::Small,
+        "a download does not switch by itself"
+    );
+    assert_eq!(
+        shell.platform().last_ocr_status(),
+        "The tiny model is downloaded and verified."
+    );
+}
+
+#[test]
+fn a_failed_download_keeps_the_bundled_model_and_explains_why() {
+    let ocr = FakeOcr::with_download_failure(
+        "The medium model could not be downloaded or verified: network unreachable.",
+    );
+    let mut shell = Shell::new(FakePlatform::new()).with_ocr_engine(ocr.clone());
+
+    shell.handle(ShellEvent::OcrDownload(OcrModel::Medium));
+
+    poll_until(&mut shell, |platform| {
+        platform
+            .last_ocr_status()
+            .contains("could not be downloaded")
+    });
+    assert!(!shell.models().medium);
+    assert_eq!(shell.models().active, OcrModel::Small);
+}
+
+#[test]
+fn a_downloaded_model_becomes_active_without_a_reinstall() {
+    let mut shell = Shell::new(FakePlatform::new()).with_models(Models {
+        active: OcrModel::Small,
+        tiny: true,
+        medium: false,
+    });
+
+    shell.handle(ShellEvent::OcrModelChanged(OcrModel::Tiny));
+
+    assert_eq!(shell.models().active, OcrModel::Tiny);
+    assert_eq!(shell.settings().ocr_model, OcrModel::Tiny);
+    assert_eq!(
+        shell.platform().last_ocr_status(),
+        "The tiny model is now active."
+    );
+}
+
+#[test]
+fn switching_to_a_missing_model_is_refused_and_keeps_small() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::OcrModelChanged(OcrModel::Medium));
+
+    assert_eq!(shell.models().active, OcrModel::Small);
+    assert_eq!(shell.settings().ocr_model, OcrModel::Small);
+    assert_eq!(
+        shell.platform().last_ocr_status(),
+        "Download the medium model in Settings before switching to it."
+    );
 }

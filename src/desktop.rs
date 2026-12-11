@@ -8,14 +8,15 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, ModelRc, PhysicalPosition, PlatformError,
-    VecModel,
+    CloseRequestResponse, Color, ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize,
+    PlatformError, Rgba8Pixel, SharedPixelBuffer, VecModel,
 };
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CAPTUREBLT,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -27,6 +28,9 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -35,8 +39,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindow, SetForegroundWindow,
 };
 
+use crate::capture::{self, Capture};
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::library::{DownloadCandidate, Favorite};
+use crate::ocr::Models;
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
@@ -44,14 +50,21 @@ use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target,
 use crate::settings::{Keywords, Settings as SettingsData};
 use crate::win_selection::WindowsSelection;
 use crate::{
-    Bar, FavoriteEntry, Popup, ResultRow, ResultWindow, Settings, Shell, ShellEvent, ShellPlatform,
-    TimerAlert, Tray, WorkArea,
+    Bar, CaptureOverlay, FavoriteEntry, Popup, ResultRow, ResultWindow, Settings, Shell,
+    ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
 };
 
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
     selected_text: Option<u32>,
+    capture: Option<u32>,
+}
+
+/// The virtual-screen bitmap and where it starts, kept while Selection mode is open.
+struct ScreenCapture {
+    origin: Point,
+    capture: Capture,
 }
 
 /// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
@@ -62,6 +75,8 @@ pub struct Desktop {
     settings: Settings,
     tray: Tray,
     alert: TimerAlert,
+    overlay: CaptureOverlay,
+    screen: Option<ScreenCapture>,
     selection: WindowsSelection,
     hotkey_manager: Option<GlobalHotKeyManager>,
     registered_hotkeys: Vec<HotKey>,
@@ -78,6 +93,7 @@ impl Desktop {
         let settings = Settings::new()?;
         let tray = Tray::new()?;
         let alert = TimerAlert::new()?;
+        let overlay = CaptureOverlay::new()?;
         let alert_weak = alert.as_weak();
         alert.on_dismissed(move || {
             if let Some(alert) = alert_weak.upgrade() {
@@ -91,6 +107,8 @@ impl Desktop {
             settings,
             tray,
             alert,
+            overlay,
+            screen: None,
             selection: WindowsSelection::new(),
             hotkey_manager: None,
             registered_hotkeys: Vec::new(),
@@ -195,8 +213,23 @@ impl Desktop {
                 ShellEvent::HotkeysChanged {
                     selection_mode: hotkeys.selection_mode.to_string(),
                     selected_text: hotkeys.selected_text.to_string(),
+                    capture: hotkeys.capture.to_string(),
                 },
             );
+        });
+
+        let weak = shell.clone();
+        self.settings.on_ocr_model_chosen(move |model| {
+            if let Some(model) = crate::ocr::OcrModel::parse(&model) {
+                dispatch(&weak, ShellEvent::OcrModelChanged(model));
+            }
+        });
+
+        let weak = shell.clone();
+        self.settings.on_ocr_download_requested(move |model| {
+            if let Some(model) = crate::ocr::OcrModel::parse(&model) {
+                dispatch(&weak, ShellEvent::OcrDownload(model));
+            }
         });
 
         let weak = shell.clone();
@@ -227,11 +260,74 @@ impl Desktop {
             dispatch(&weak, ShellEvent::ResultReplace);
         });
 
+        let weak = shell.clone();
+        self.overlay.on_completed(move |x1, y1, x2, y2| {
+            let Some(shell) = weak.upgrade() else {
+                return;
+            };
+            let finished = shell
+                .borrow_mut()
+                .platform_mut()
+                .finish_capture((x1, y1), (x2, y2));
+            if let Some((capture, at)) = finished {
+                shell
+                    .borrow_mut()
+                    .handle(ShellEvent::CaptureDelimited { capture, at });
+            }
+        });
+
+        let weak = shell.clone();
+        self.overlay.on_cancelled(move || {
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().platform_mut().hide_capture();
+            }
+        });
+
+        let weak = shell.clone();
+        self.overlay
+            .window()
+            .on_winit_window_event(move |_, event| {
+                if let winit::event::WindowEvent::Focused(false) = event {
+                    if let Some(shell) = weak.upgrade() {
+                        shell.borrow_mut().platform_mut().hide_capture();
+                    }
+                }
+                EventResult::Propagate
+            });
+
         let weak = shell;
         self.result.window().on_close_requested(move || {
             dispatch(&weak, ShellEvent::ResultClosed);
             CloseRequestResponse::HideWindow
         });
+    }
+
+    /// Crops the stored virtual-screen bitmap to the finished drag and
+    /// answers where the Popup should open, in screen coordinates.
+    fn finish_capture(&mut self, start: (f32, f32), end: (f32, f32)) -> Option<(Capture, Point)> {
+        let screen = self.screen.take()?;
+        let scale = self.overlay.window().scale_factor();
+        let physical = |logical: f32| (logical * scale).round() as i32;
+        let rect = capture::clamp_rect(
+            screen.capture.width,
+            screen.capture.height,
+            (physical(start.0), physical(start.1)),
+            (physical(end.0), physical(end.1)),
+        )?;
+        let cropped = capture::crop(&screen.capture, rect)?;
+        let at = Point {
+            x: screen.origin.x + rect.x as i32 + rect.width as i32,
+            y: screen.origin.y + rect.y as i32 + rect.height as i32,
+        };
+        self.hide_capture();
+        Some((cropped, at))
+    }
+
+    fn hide_capture(&mut self) {
+        self.screen = None;
+        if let Err(error) = self.overlay.hide() {
+            eprintln!("could not hide the Capture overlay: {error}");
+        }
     }
 
     fn icon(&mut self, source: Option<&IconSource>) -> slint::Image {
@@ -271,6 +367,7 @@ impl ShellPlatform for Desktop {
             bar: bar.id(),
             selection_mode: None,
             selected_text: None,
+            capture: None,
         };
         let mut registered = vec![bar];
         let mut errors = Vec::new();
@@ -286,6 +383,7 @@ impl ShellPlatform for Desktop {
                 &hotkeys.selected_text,
                 &mut ids.selected_text,
             ),
+            ("Capture", &hotkeys.capture, &mut ids.capture),
         ] {
             let Some(hotkey) = chord_hotkey(chord) else {
                 errors.push(format!("{} is not a supported key", chord.to_text()));
@@ -318,6 +416,8 @@ impl ShellPlatform for Desktop {
             Some(ShellEvent::SelectionModeHotkey)
         } else if Some(id) == ids.selected_text {
             Some(ShellEvent::SelectedTextHotkey)
+        } else if Some(id) == ids.capture {
+            Some(ShellEvent::CaptureHotkey)
         } else {
             None
         }
@@ -327,13 +427,15 @@ impl ShellPlatform for Desktop {
         self.selection.set_mode(active);
     }
 
-    fn show_popup(&mut self, actions: &[String], at: Point) {
+    fn show_popup(&mut self, actions: &[String], enabled: &[bool], at: Point) {
         let actions: Vec<slint::SharedString> = actions
             .iter()
             .map(|action| action.as_str().into())
             .collect();
         self.popup
             .set_actions(ModelRc::new(VecModel::from(actions)));
+        self.popup
+            .set_action_enabled(ModelRc::new(VecModel::from(enabled.to_vec())));
         if let Err(error) = self.popup.show() {
             eprintln!("could not show the Popup: {error}");
             return;
@@ -388,6 +490,58 @@ impl ShellPlatform for Desktop {
 
     fn result_visible(&self) -> bool {
         self.result.window().is_visible()
+    }
+
+    fn begin_capture(&mut self) -> bool {
+        let Some((origin, capture)) = grab_virtual_screen() else {
+            eprintln!("the Capture could not read the virtual screen");
+            return false;
+        };
+        let buffer = SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
+            &capture.rgba,
+            capture.width,
+            capture.height,
+        );
+        let image = slint::Image::from_rgba8(buffer);
+        self.overlay.set_screenshot(image);
+        self.overlay.set_selecting(false);
+        self.overlay.set_start_x(0.0);
+        self.overlay.set_start_y(0.0);
+        self.overlay.set_end_x(0.0);
+        self.overlay.set_end_y(0.0);
+        let width = capture.width;
+        let height = capture.height;
+        self.screen = Some(ScreenCapture { origin, capture });
+        if let Err(error) = self.overlay.show() {
+            eprintln!("could not show the Capture overlay: {error}");
+            self.screen = None;
+            return false;
+        }
+        self.overlay
+            .window()
+            .set_position(PhysicalPosition::new(origin.x, origin.y));
+        self.overlay
+            .window()
+            .set_size(PhysicalSize::new(width, height));
+        self.overlay
+            .window()
+            .with_winit_window(|window| window.focus_window());
+        true
+    }
+
+    fn copy_image(&mut self, capture: &Capture) -> bool {
+        let image = arboard::ImageData {
+            width: capture.width as usize,
+            height: capture.height as usize,
+            bytes: std::borrow::Cow::Owned(capture.rgba.clone()),
+        };
+        match arboard::Clipboard::new().and_then(|mut clipboard| clipboard.set_image(image)) {
+            Ok(()) => true,
+            Err(error) => {
+                eprintln!("could not copy the Capture image: {error}");
+                false
+            }
+        }
     }
 
     fn show_bar(&mut self) {
@@ -504,6 +658,11 @@ impl ShellPlatform for Desktop {
         self.settings
             .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
         self.settings
+            .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
+        self.settings
+            .set_ocr_active(settings.ocr_model.label().into());
+        self.settings.set_ocr_status("".into());
+        self.settings
             .set_llm_endpoint(settings.llm.endpoint.as_str().into());
         self.settings
             .set_llm_model(settings.llm.model.as_str().into());
@@ -536,6 +695,13 @@ impl ShellPlatform for Desktop {
 
     fn show_llm_status(&mut self, text: &str) {
         self.settings.set_llm_status(text.into());
+    }
+
+    fn show_ocr_models(&mut self, models: &Models, status: &str) {
+        self.settings.set_ocr_active(models.active.label().into());
+        self.settings.set_ocr_tiny_available(models.tiny);
+        self.settings.set_ocr_medium_available(models.medium);
+        self.settings.set_ocr_status(status.into());
     }
 
     fn hide_settings(&mut self) {
@@ -893,6 +1059,93 @@ fn cleanup_bitmaps(info: &ICONINFO) {
 
 fn to_wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// BitBlt once over the whole virtual screen, top-down RGBA for Slint and
+/// OCR. Coordinates are physical because the process is DPI aware.
+fn grab_virtual_screen() -> Option<(Point, Capture)> {
+    unsafe {
+        let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+
+        let screen = GetDC(None);
+        if screen.0.is_null() {
+            return None;
+        }
+        let memory = CreateCompatibleDC(Some(screen));
+        if memory.0.is_null() {
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let bitmap = CreateCompatibleBitmap(screen, width, height);
+        if bitmap.0.is_null() {
+            let _ = DeleteDC(memory);
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let previous = SelectObject(memory, HGDIOBJ(bitmap.0));
+        let copied = BitBlt(
+            memory,
+            0,
+            0,
+            width,
+            height,
+            Some(screen),
+            x,
+            y,
+            SRCCOPY | CAPTUREBLT,
+        )
+        .is_ok();
+
+        let mut pixels = vec![0u8; width as usize * height as usize * 4];
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let lines = GetDIBits(
+            memory,
+            bitmap,
+            0,
+            height as u32,
+            Some(pixels.as_mut_ptr() as *mut _),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+
+        let _ = SelectObject(memory, previous);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(memory);
+        let _ = ReleaseDC(None, screen);
+
+        if !copied || lines == 0 {
+            return None;
+        }
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.swap(0, 2);
+            pixel[3] = 255;
+        }
+        Some((
+            Point { x, y },
+            Capture {
+                width: width as u32,
+                height: height as u32,
+                rgba: pixels,
+            },
+        ))
+    }
 }
 
 fn primary_work_area() -> WorkArea {
