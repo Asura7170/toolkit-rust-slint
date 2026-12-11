@@ -320,13 +320,19 @@ impl Desktop {
         let screen = self.screen.take()?;
         let scale = self.overlay.window().scale_factor();
         let physical = |logical: f32| (logical * scale).round() as i32;
-        let rect = capture::clamp_rect(
+        let Some(rect) = capture::clamp_rect(
             screen.capture.width,
             screen.capture.height,
             (physical(start.0), physical(start.1)),
             (physical(end.0), physical(end.1)),
-        )?;
-        let cropped = capture::crop(&screen.capture, rect)?;
+        ) else {
+            self.hide_capture();
+            return None;
+        };
+        let Some(cropped) = capture::crop(&screen.capture, rect) else {
+            self.hide_capture();
+            return None;
+        };
         let at = Point {
             x: screen.origin.x + rect.x as i32 + rect.width as i32,
             y: screen.origin.y + rect.y as i32 + rect.height as i32,
