@@ -118,6 +118,10 @@ pub trait SelectionProbe {
     fn cursor(&self) -> Point {
         Point { x: 0, y: 0 }
     }
+    /// True between the mouse-down and the release of a Selection mode drag.
+    fn dragging(&self) -> bool {
+        false
+    }
 }
 
 /// Reads a selection with the documented order and hard guards:

@@ -9,6 +9,7 @@ pub mod emoji;
 pub mod hotkeys;
 pub mod library;
 pub mod llm;
+pub mod loupe;
 pub mod programs;
 pub mod routing;
 pub mod selection;
@@ -22,16 +23,15 @@ pub mod win_selection;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
-
-use library::{Favorite, Favorites, Library, LibraryItem};
-use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use actions::{Action, ActionIcon, ActionKind, EditorStep};
 use hotkeys::{Chord, Hotkeys};
+use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
+use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{Point, SelectionProbe, Target};
 use settings::{Keywords, Sequences};
 
@@ -96,6 +96,14 @@ pub trait ShellPlatform: SelectionProbe {
     fn pick_svg_file(&mut self) -> Option<PathBuf>;
     /// Shows the saved Actions in Settings.
     fn show_actions(&mut self, actions: &[Action]);
+    /// Shows the Loupe at the point, capturing the screen around the cursor.
+    fn show_loupe(&mut self, at: Point, readout: bool);
+    fn hide_loupe(&mut self);
+    /// Arms the left click the color picker reads.
+    fn set_picker(&mut self, active: bool);
+    fn take_pick_click(&mut self) -> Option<Point>;
+    /// The exact screen pixel at the point; never over the toolkit's own windows.
+    fn pick_pixel(&self, point: Point) -> Option<(u8, u8, u8)>;
     /// Shows the result window; Replace is visible only when `can_replace`.
     fn show_result(&mut self, text: &str, can_replace: bool);
     fn set_result_status(&mut self, text: &str);
@@ -112,14 +120,14 @@ pub trait ShellPlatform: SelectionProbe {
     fn display_results(&mut self, rows: &[Row], selected: usize);
     /// Copies the text to the Clipboard.
     fn copy_text(&mut self, text: &str);
-    fn show_settings(&mut self, settings: &settings::Settings);
-    fn show_llm_status(&mut self, text: &str);
     /// Inserts text into the foreground app; false when the platform cannot.
     fn insert_text(&mut self, text: &str) -> bool;
     /// Shows an on-screen alert when a Timer finishes.
     fn show_timer_alert(&mut self, message: &str);
+    fn show_settings(&mut self, settings: &settings::Settings);
     /// Shows the saved Favorites in Settings.
     fn show_favorites(&mut self, favorites: &[library::Favorite]);
+    fn show_llm_status(&mut self, text: &str);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -143,6 +151,8 @@ pub enum ShellEvent {
     SelectionModeHotkey,
     /// The selected-text hotkey fired for text already selected in any app.
     SelectedTextHotkey,
+    /// The standalone Loupe hotkey fired.
+    LoupeHotkey,
     /// The Ctrl+C C sequence, or its single-chord fallback, fired.
     DoubleChordHotkey,
     /// Escape was pressed inside the Bar or the Popup.
@@ -159,19 +169,18 @@ pub enum ShellEvent {
     Activate(usize),
     /// A keyword was edited in Settings.
     KeywordsChanged(Keywords),
-    /// The resident tick: foreground-window tracking and download refreshes.
-    Tick,
+    /// The two Popup hotkeys and the Loupe hotkey were edited in Settings.
+    HotkeysChanged {
+        selection_mode: String,
+        selected_text: String,
+        loupe: String,
+    },
+    /// The Popup sequence was enabled, disabled or retimed in Settings.
+    SequencesChanged { enabled: bool, window_ms: i32 },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
     /// A Favorite was removed in Settings.
     FavoriteRemoved(usize),
-    /// The two Popup hotkeys were edited in Settings.
-    HotkeysChanged {
-        selection_mode: String,
-        selected_text: String,
-    },
-    /// The Popup sequence was enabled, disabled or retimed in Settings.
-    SequencesChanged { enabled: bool, window_ms: i32 },
     /// The LLM endpoint, model and key were saved from Settings.
     LlmSaved {
         endpoint: String,
@@ -212,6 +221,8 @@ pub enum ShellEvent {
     ResultReplace,
     /// The result window was closed.
     ResultClosed,
+    /// The resident tick: foreground-window tracking and download refreshes.
+    Tick,
     /// Quit was requested from the tray.
     Quit,
 }
@@ -232,20 +243,24 @@ struct ActionResult {
 pub struct Shell<P: ShellPlatform> {
     platform: P,
     router: Router,
-    library: Rc<RefCell<Library>>,
     settings: settings::Settings,
     settings_path: Option<PathBuf>,
     rows: Vec<Row>,
+    library: Rc<RefCell<Library>>,
     query: String,
     last_foreground: Option<PathBuf>,
+    timer: Option<crate::timer::Countdown>,
     last_query: String,
     api_key: Option<String>,
     client: Arc<dyn ChatClient>,
     credentials: Box<dyn CredentialStore>,
     pending_ask: Option<Receiver<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
-    timer: Option<crate::timer::Countdown>,
     selection_mode: bool,
+    loupe_standalone: bool,
+    color_picker: bool,
+    loupe_probe: Option<Point>,
+    loupe_text: bool,
     pending: Option<PendingSelection>,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
@@ -298,14 +313,18 @@ impl<P: ShellPlatform> Shell<P> {
             rows: Vec::new(),
             query: String::new(),
             last_foreground: None,
+            timer: None,
             last_query: String::new(),
             api_key: llm.api_key,
             client: llm.client,
             credentials: llm.credentials,
             pending_ask: None,
             pending_test: None,
-            timer: None,
             selection_mode: false,
+            loupe_standalone: false,
+            color_picker: false,
+            loupe_probe: None,
+            loupe_text: false,
             pending: None,
             inflight: None,
             actions,
@@ -345,7 +364,13 @@ impl<P: ShellPlatform> Shell<P> {
                 let point = self.platform.cursor();
                 self.open_popup_at(point);
             }
+            ShellEvent::LoupeHotkey => self.toggle_standalone_loupe(),
             ShellEvent::Escape => {
+                if self.color_picker {
+                    self.stop_color_picker();
+                } else if self.loupe_standalone {
+                    self.set_standalone_loupe(false);
+                }
                 if self.platform.popup_visible() {
                     self.dismiss_popup();
                 } else if self.platform.bar_visible() {
@@ -376,37 +401,36 @@ impl<P: ShellPlatform> Shell<P> {
                 self.display_current();
             }
             ShellEvent::Activate(index) => {
-                let Some(row) = self.rows.get(index) else {
-                    return;
-                };
-                match &row.action {
-                    RowAction::Copy(text) => self.platform.copy_text(text),
-                    RowAction::Open(target) => {
-                        let item = LibraryItem {
-                            kind: row.kind,
-                            title: row.title.clone(),
-                            subtitle: row.subtitle.clone(),
-                            target: target.clone(),
-                            icon: row.icon.clone(),
-                        };
-                        self.library.borrow_mut().record(item);
-                        self.platform.open_item(target);
-                        self.platform.hide_bar();
-                        self.query.clear();
-                        self.last_query.clear();
-                        self.platform.clear_query();
-                    }
-                    RowAction::Insert(text) => {
-                        if !self.platform.insert_text(text) {
-                            self.platform.copy_text(text);
+                if let Some(row) = self.rows.get(index) {
+                    match &row.action {
+                        RowAction::Copy(text) => self.platform.copy_text(text),
+                        RowAction::Open(target) => {
+                            let item = LibraryItem {
+                                kind: row.kind,
+                                title: row.title.clone(),
+                                subtitle: row.subtitle.clone(),
+                                target: target.clone(),
+                                icon: row.icon.clone(),
+                            };
+                            self.library.borrow_mut().record(item);
+                            self.platform.open_item(target);
+                            self.platform.hide_bar();
+                            self.query.clear();
+                            self.platform.clear_query();
                         }
-                    }
-                    RowAction::StartTimer(seconds) => {
-                        self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
-                    }
-                    RowAction::Stub => {
-                        if row.kind == RowKind::AskAi {
-                            self.ask_ai();
+                        RowAction::Insert(text) => {
+                            if !self.platform.insert_text(text) {
+                                self.platform.copy_text(text);
+                            }
+                        }
+                        RowAction::StartTimer(seconds) => {
+                            self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
+                        }
+                        RowAction::PickColor => self.start_color_picker(),
+                        RowAction::Stub => {
+                            if row.kind == RowKind::AskAi {
+                                self.ask_ai();
+                            }
                         }
                     }
                 }
@@ -423,16 +447,20 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::HotkeysChanged {
                 selection_mode,
                 selected_text,
+                loupe,
             } => {
-                let (Some(selection_mode), Some(selected_text)) =
-                    (Chord::parse(&selection_mode), Chord::parse(&selected_text))
-                else {
+                let (Some(selection_mode), Some(selected_text), Some(loupe)) = (
+                    Chord::parse(&selection_mode),
+                    Chord::parse(&selected_text),
+                    Chord::parse(&loupe),
+                ) else {
                     eprintln!("ignored hotkey chords that are not supported");
                     return;
                 };
                 let hotkeys = Hotkeys {
                     selection_mode,
                     selected_text,
+                    loupe,
                 };
                 let previous = self.settings.hotkeys.clone();
                 if let Err(error) = self.platform.register_hotkeys(&hotkeys) {
@@ -444,13 +472,6 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.settings.hotkeys = hotkeys;
                 self.save_settings();
-            }
-            ShellEvent::Tick => {
-                self.poll_foreground();
-                if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
-                {
-                    self.display_current();
-                }
             }
             ShellEvent::SequencesChanged { enabled, window_ms } => {
                 let sequences = Sequences {
@@ -588,6 +609,13 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.hide_result();
                 self.result = None;
             }
+            ShellEvent::Tick => {
+                self.poll_foreground();
+                if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
+                {
+                    self.display_current();
+                }
+            }
             ShellEvent::Quit => self.platform.quit(),
         }
     }
@@ -642,6 +670,14 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.display_results(&self.rows, routed.selected);
     }
 
+    /// Advances the resident clock; a finished Timer alerts once.
+    pub fn tick(&mut self, now: Instant) {
+        if self.timer.is_some_and(|countdown| countdown.expired(now)) {
+            self.timer = None;
+            self.platform.show_timer_alert("Timer finished");
+        }
+    }
+
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
         if self.platform.take_sequence_fired() {
@@ -677,6 +713,7 @@ impl<P: ShellPlatform> Shell<P> {
                 self.exit_selection_mode();
             }
         }
+        self.refresh_loupe();
     }
 
     /// Reads the selection at the point with the documented passes and opens
@@ -823,8 +860,101 @@ impl<P: ShellPlatform> Shell<P> {
     fn exit_selection_mode(&mut self) {
         if self.selection_mode {
             self.selection_mode = false;
+            self.loupe_probe = None;
             self.platform.set_selection_mode(false);
         }
+    }
+
+    /// The standalone Loupe: fixed 3x following the cursor, dismissed by the
+    /// same hotkey or Escape.
+    fn toggle_standalone_loupe(&mut self) {
+        if self.color_picker {
+            self.stop_color_picker();
+        }
+        self.set_standalone_loupe(!self.loupe_standalone);
+    }
+
+    fn set_standalone_loupe(&mut self, active: bool) {
+        self.loupe_standalone = active;
+        if active {
+            self.exit_selection_mode();
+            let point = self.platform.cursor();
+            self.platform.show_loupe(point, false);
+        } else {
+            self.platform.hide_loupe();
+        }
+    }
+
+    /// The color picker reuses the magnified area with a crosshair readout;
+    /// one click copies the exact pixel HEX and ends the picker.
+    fn start_color_picker(&mut self) {
+        if self.loupe_standalone {
+            self.set_standalone_loupe(false);
+        }
+        self.exit_selection_mode();
+        self.platform.hide_bar();
+        self.query.clear();
+        self.platform.clear_query();
+        self.color_picker = true;
+        self.platform.set_picker(true);
+        let point = self.platform.cursor();
+        self.platform.show_loupe(point, true);
+    }
+
+    fn stop_color_picker(&mut self) {
+        self.color_picker = false;
+        self.platform.set_picker(false);
+        self.platform.hide_loupe();
+    }
+
+    /// Keeps the Loupe in step with the cursor once per poll. In Selection
+    /// mode the text probe runs only when the cursor moved, because UI
+    /// Automation is slower than the 25 ms event-loop tick.
+    fn refresh_loupe(&mut self) {
+        if self.color_picker {
+            if self.platform.escape_pressed() {
+                self.stop_color_picker();
+            } else if let Some(point) = self.platform.take_pick_click() {
+                if let Some(pixel) = self.platform.pick_pixel(point) {
+                    self.platform.copy_text(&loupe::hex(pixel));
+                }
+                self.stop_color_picker();
+            } else {
+                let point = self.platform.cursor();
+                self.platform.show_loupe(point, true);
+            }
+            return;
+        }
+
+        if self.loupe_standalone {
+            if self.platform.escape_pressed() {
+                self.set_standalone_loupe(false);
+            } else {
+                let point = self.platform.cursor();
+                self.platform.show_loupe(point, false);
+            }
+            return;
+        }
+
+        if self.selection_mode && self.platform.dragging() {
+            let point = self.platform.cursor();
+            let moved = match self.loupe_probe {
+                None => true,
+                Some(last) => (last.x - point.x).abs() + (last.y - point.y).abs() >= 6,
+            };
+            if moved {
+                self.loupe_probe = Some(point);
+                self.loupe_text = loupe::text_confirmed(&self.platform.uia_selection(point));
+            }
+            if self.loupe_text {
+                self.platform.show_loupe(point, false);
+            } else {
+                self.platform.hide_loupe();
+            }
+            return;
+        }
+
+        self.platform.hide_loupe();
     }
 
     fn run_action(&mut self, index: usize) {
@@ -995,14 +1125,6 @@ impl<P: ShellPlatform> Shell<P> {
             Some("Add the API key in Settings.".to_string())
         } else {
             None
-        }
-    }
-
-    /// Advances the resident clock; a finished Timer alerts once.
-    pub fn tick(&mut self, now: Instant) {
-        if self.timer.is_some_and(|countdown| countdown.expired(now)) {
-            self.timer = None;
-            self.platform.show_timer_alert("Timer finished");
         }
     }
 

@@ -2,8 +2,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Weak;
-use std::time::Duration;
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, UNIX_EPOCH};
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
@@ -13,9 +12,11 @@ use slint::{
     VecModel,
 };
 use windows::core::{w, PCWSTR, PWSTR};
+use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
-    BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
+    BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
+    GetObjectW, GetPixel, ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -34,20 +35,22 @@ use windows::Win32::UI::Shell::{
     FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO, SW_SHOWNORMAL,
+    DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
 };
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, IsWindow, SetForegroundWindow,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
+    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_NOACTIVATE,
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
 use crate::double_chord;
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::library::{DownloadCandidate, Favorite};
+use crate::loupe;
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
@@ -56,14 +59,15 @@ use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 use crate::win_double_chord::SequenceHook;
 use crate::win_selection::WindowsSelection;
 use crate::{
-    ActionEditor, ActionEntry, Bar, FavoriteEntry, Popup, PopupEntry, ResultRow, ResultWindow,
-    Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
+    ActionEditor, ActionEntry, Bar, FavoriteEntry, Loupe, Popup, PopupEntry, ResultRow,
+    ResultWindow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
 };
 
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
     selected_text: Option<u32>,
+    loupe: Option<u32>,
 }
 
 /// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
@@ -71,18 +75,21 @@ pub struct Desktop {
     bar: Bar,
     popup: Popup,
     action_editor: ActionEditor,
+    loupe: Loupe,
     result: ResultWindow,
     settings: Settings,
     tray: Tray,
     alert: TimerAlert,
     selection: WindowsSelection,
     hotkey_manager: Option<GlobalHotKeyManager>,
-    icons: HashMap<IconSource, slint::Image>,
     registered_hotkeys: Vec<HotKey>,
     hotkey_ids: Option<HotkeyIds>,
     sequence_hook: Option<SequenceHook>,
     fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     previous_foreground: Option<HWND>,
+    icons: HashMap<IconSource, slint::Image>,
+    loupe_last: Option<Point>,
+    loupe_pinned: bool,
 }
 
 impl Desktop {
@@ -90,6 +97,7 @@ impl Desktop {
         let bar = Bar::new()?;
         let popup = Popup::new()?;
         let action_editor = ActionEditor::new()?;
+        let loupe = Loupe::new()?;
         let result = ResultWindow::new()?;
         let settings = Settings::new()?;
         let tray = Tray::new()?;
@@ -104,18 +112,21 @@ impl Desktop {
             bar,
             popup,
             action_editor,
+            loupe,
             result,
             settings,
             tray,
             alert,
             selection: WindowsSelection::new(),
             hotkey_manager: None,
-            icons: HashMap::new(),
             registered_hotkeys: Vec::new(),
             hotkey_ids: None,
             sequence_hook: None,
             fallback_hotkey: None,
             previous_foreground: None,
+            icons: HashMap::new(),
+            loupe_last: None,
+            loupe_pinned: false,
         })
     }
 
@@ -220,6 +231,7 @@ impl Desktop {
                 ShellEvent::HotkeysChanged {
                     selection_mode: hotkeys.selection_mode.to_string(),
                     selected_text: hotkeys.selected_text.to_string(),
+                    loupe: hotkeys.loupe.to_string(),
                 },
             );
         });
@@ -414,6 +426,7 @@ impl ShellPlatform for Desktop {
             bar: bar.id(),
             selection_mode: None,
             selected_text: None,
+            loupe: None,
         };
         let mut registered = vec![bar];
         let mut errors = Vec::new();
@@ -429,6 +442,7 @@ impl ShellPlatform for Desktop {
                 &hotkeys.selected_text,
                 &mut ids.selected_text,
             ),
+            ("Loupe", &hotkeys.loupe, &mut ids.loupe),
         ] {
             let Some(hotkey) = chord_hotkey(chord) else {
                 errors.push(format!("{} is not a supported key", chord.to_text()));
@@ -468,6 +482,8 @@ impl ShellPlatform for Desktop {
             Some(ShellEvent::SelectionModeHotkey)
         } else if Some(id) == ids.selected_text {
             Some(ShellEvent::SelectedTextHotkey)
+        } else if Some(id) == ids.loupe {
+            Some(ShellEvent::LoupeHotkey)
         } else {
             None
         }
@@ -557,6 +573,84 @@ impl ShellPlatform for Desktop {
 
     fn popup_visible(&self) -> bool {
         self.popup.window().is_visible()
+    }
+
+    fn show_loupe(&mut self, at: Point, readout: bool) {
+        // The toolkit's own windows are never magnified: the frame is skipped
+        // instead of capturing the Loupe or the Bar underneath the cursor.
+        if toolkit_window_at(at) {
+            self.hide_loupe();
+            return;
+        }
+        // Move the window beside the cursor before capturing, so its previous
+        // position can never fall inside the new crop.
+        let size = self.loupe.window().size();
+        let (x, y) = loupe_position(at, size);
+        self.loupe
+            .window()
+            .set_position(PhysicalPosition::new(x, y));
+        if self.loupe_last != Some(at) {
+            if let Some(frame) = capture_around(at) {
+                self.loupe.set_frame(frame);
+            }
+            self.loupe_last = Some(at);
+        }
+        self.loupe.set_readout_visible(readout);
+        if readout {
+            if let Some(pixel) = pixel_at(at) {
+                let hex = loupe::hex(pixel);
+                self.loupe.set_readout(hex.as_str().into());
+            }
+        }
+        if !self.loupe.window().is_visible() {
+            if let Err(error) = self.loupe.show() {
+                eprintln!("could not show the Loupe: {error}");
+            }
+        }
+        if !self.loupe_pinned {
+            // The Loupe must never take the keyboard focus from the app being
+            // read or sampled; winit later re-shows would activate otherwise.
+            self.loupe_pinned = self
+                .loupe
+                .window()
+                .with_winit_window(|window| unsafe {
+                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    let Ok(handle) = window.window_handle() else {
+                        return;
+                    };
+                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                        return;
+                    };
+                    let hwnd = handle.hwnd.get() as HWND;
+                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
+                })
+                .is_some();
+        }
+    }
+
+    fn hide_loupe(&mut self) {
+        if self.loupe.window().is_visible() {
+            if let Err(error) = self.loupe.hide() {
+                eprintln!("could not hide the Loupe: {error}");
+            }
+        }
+        self.loupe_last = None;
+    }
+
+    fn set_picker(&mut self, active: bool) {
+        self.selection.set_picker(active);
+    }
+
+    fn take_pick_click(&mut self) -> Option<Point> {
+        self.selection.take_pick_click()
+    }
+
+    fn pick_pixel(&self, point: Point) -> Option<(u8, u8, u8)> {
+        if toolkit_window_at(point) {
+            return None;
+        }
+        pixel_at(point)
     }
 
     fn show_result(&mut self, text: &str, can_replace: bool) {
@@ -680,25 +774,6 @@ impl ShellPlatform for Desktop {
         }
     }
 
-    fn show_favorites(&mut self, favorites: &[Favorite]) {
-        let rows: Vec<FavoriteEntry> = favorites
-            .iter()
-            .map(|favorite| {
-                let target = match &favorite.target {
-                    LaunchTarget::Path(path) => path.to_string_lossy().into_owned(),
-                    LaunchTarget::Url(url) => url.clone(),
-                    LaunchTarget::AppId(id) => id.clone(),
-                };
-                FavoriteEntry {
-                    name: favorite.name.as_str().into(),
-                    target: target.as_str().into(),
-                }
-            })
-            .collect();
-        self.settings
-            .set_favorites(ModelRc::new(VecModel::from(rows)));
-    }
-
     fn show_settings(&mut self, settings: &SettingsData) {
         let keywords = &settings.keywords;
         self.settings
@@ -718,6 +793,8 @@ impl ShellPlatform for Desktop {
         self.settings
             .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
         self.settings
+            .set_loupe_hotkey(settings.hotkeys.loupe.to_text().as_str().into());
+        self.settings
             .set_sequence_enabled(settings.sequences.enabled);
         self.settings
             .set_sequence_window(f32::from(settings.sequences.window_ms));
@@ -731,6 +808,25 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
         }
+    }
+
+    fn show_favorites(&mut self, favorites: &[Favorite]) {
+        let rows: Vec<FavoriteEntry> = favorites
+            .iter()
+            .map(|favorite| {
+                let target = match &favorite.target {
+                    LaunchTarget::Path(path) => path.to_string_lossy().into_owned(),
+                    LaunchTarget::Url(url) => url.clone(),
+                    LaunchTarget::AppId(id) => id.clone(),
+                };
+                FavoriteEntry {
+                    name: favorite.name.as_str().into(),
+                    target: target.as_str().into(),
+                }
+            })
+            .collect();
+        self.settings
+            .set_favorites(ModelRc::new(VecModel::from(rows)));
     }
 
     fn show_actions(&mut self, actions: &[Action]) {
@@ -877,7 +973,10 @@ impl ShellPlatform for Desktop {
                 return None;
             }
             let mut process_id = 0u32;
-            GetWindowThreadProcessId(window, Some(&mut process_id));
+            windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(
+                window,
+                Some(&mut process_id),
+            );
             if process_id == std::process::id() {
                 return None;
             }
@@ -890,7 +989,7 @@ impl ShellPlatform for Desktop {
                 PWSTR(buffer.as_mut_ptr()),
                 &mut size,
             );
-            let _ = windows::Win32::Foundation::CloseHandle(process);
+            let _ = CloseHandle(process);
             result.ok()?;
             Some(PathBuf::from(String::from_utf16_lossy(
                 &buffer[..size as usize],
@@ -905,6 +1004,50 @@ impl ShellPlatform for Desktop {
     fn quit(&mut self) {
         let _ = slint::quit_event_loop();
     }
+}
+
+/// The window that was in front of the Bar, if any.
+fn foreground_window() -> Option<HWND> {
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_null()).then_some(window)
+}
+
+/// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph
+/// becomes its two surrogate units, so insertion handles it.
+fn unicode_inputs(text: &str) -> Vec<INPUT> {
+    text.encode_utf16()
+        .flat_map(|unit| {
+            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| {
+                let mut input: INPUT = unsafe { std::mem::zeroed() };
+                input.r#type = INPUT_KEYBOARD;
+                input.Anonymous = INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: unit,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                };
+                input
+            })
+        })
+        .collect()
+}
+
+pub(crate) fn send_unicode(text: &str) -> bool {
+    let inputs = unicode_inputs(text);
+    if inputs.is_empty() {
+        return false;
+    }
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent == inputs.len() as u32
 }
 
 fn shell_open(text: &str) {
@@ -1072,17 +1215,16 @@ fn mask_pixels(dc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8
     if mask.0.is_null() {
         return None;
     }
-    let mask_header = BITMAPINFOHEADER {
-        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-        biWidth: width as i32,
-        biHeight: -(height as i32),
-        biPlanes: 1,
-        biBitCount: 1,
-        biCompression: BI_RGB.0,
-        ..Default::default()
-    };
     let mut info = BITMAPINFO {
-        bmiHeader: mask_header,
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width as i32,
+            biHeight: -(height as i32),
+            biPlanes: 1,
+            biBitCount: 1,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let stride = width.div_ceil(32) * 4;
@@ -1117,50 +1259,6 @@ fn cleanup_bitmaps(info: &ICONINFO) {
 
 fn to_wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// The window that was in front of the Bar, if any.
-fn foreground_window() -> Option<HWND> {
-    let window = unsafe { GetForegroundWindow() };
-    (!window.is_null()).then_some(window)
-}
-
-/// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph
-/// becomes its two surrogate units, so insertion handles it.
-fn unicode_inputs(text: &str) -> Vec<INPUT> {
-    text.encode_utf16()
-        .flat_map(|unit| {
-            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| {
-                let mut input: INPUT = unsafe { std::mem::zeroed() };
-                input.r#type = INPUT_KEYBOARD;
-                input.Anonymous = INPUT_0 {
-                    ki: KEYBDINPUT {
-                        wVk: 0,
-                        wScan: unit,
-                        dwFlags: flags,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                };
-                input
-            })
-        })
-        .collect()
-}
-
-pub(crate) fn send_unicode(text: &str) -> bool {
-    let inputs = unicode_inputs(text);
-    if inputs.is_empty() {
-        return false;
-    }
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    sent == inputs.len() as u32
 }
 
 fn primary_work_area() -> WorkArea {
@@ -1271,6 +1369,154 @@ impl SelectionProbe for Desktop {
     fn cursor(&self) -> Point {
         self.selection.cursor()
     }
+
+    fn dragging(&self) -> bool {
+        self.selection.dragging()
+    }
+}
+
+/// The source pixels around the cursor the Loupe shows, at 3x in the UI
+/// (123 display pixels).
+const LENS: i32 = 41;
+
+/// One 41x41 screen crop centred on the cursor, scaled 3x by the Loupe window.
+fn capture_around(point: Point) -> Option<slint::Image> {
+    unsafe {
+        let screen = GetDC(None);
+        if screen.0.is_null() {
+            return None;
+        }
+        let memory = CreateCompatibleDC(Some(screen));
+        if memory.0.is_null() {
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let bitmap = CreateCompatibleBitmap(screen, LENS, LENS);
+        if bitmap.0.is_null() {
+            let _ = DeleteDC(memory);
+            let _ = ReleaseDC(None, screen);
+            return None;
+        }
+        let previous = SelectObject(memory, HGDIOBJ(bitmap.0));
+        // Protected or fullscreen-exclusive content comes back black here;
+        // that is the stated v1 limitation, not a failure to chase.
+        let copied = BitBlt(
+            memory,
+            0,
+            0,
+            LENS,
+            LENS,
+            Some(screen),
+            point.x - LENS / 2,
+            point.y - LENS / 2,
+            SRCCOPY,
+        )
+        .is_ok();
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: LENS,
+                biHeight: -LENS,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut pixels = vec![0u8; (LENS * LENS * 4) as usize];
+        let lines = if copied {
+            GetDIBits(
+                memory,
+                bitmap,
+                0,
+                LENS as u32,
+                Some(pixels.as_mut_ptr() as *mut _),
+                &mut info,
+                DIB_RGB_COLORS,
+            )
+        } else {
+            0
+        };
+        SelectObject(memory, previous);
+        let _ = DeleteObject(HGDIOBJ(bitmap.0));
+        let _ = DeleteDC(memory);
+        let _ = ReleaseDC(None, screen);
+        if lines == 0 {
+            return None;
+        }
+
+        // GetDIBits returns BGRA rows for a 32-bit RGB DIB.
+        let mut buffer =
+            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(LENS as u32, LENS as u32);
+        for (target, source) in buffer
+            .make_mut_slice()
+            .iter_mut()
+            .zip(pixels.as_chunks::<4>().0.iter())
+        {
+            *target = slint::Rgba8Pixel {
+                r: source[2],
+                g: source[1],
+                b: source[0],
+                a: 255,
+            };
+        }
+        Some(slint::Image::from_rgba8(buffer))
+    }
+}
+
+/// The exact screen pixel, in the same coordinates as the cursor and the crop.
+fn pixel_at(point: Point) -> Option<(u8, u8, u8)> {
+    unsafe {
+        let screen = GetDC(None);
+        if screen.0.is_null() {
+            return None;
+        }
+        let color = GetPixel(screen, point.x, point.y);
+        let _ = ReleaseDC(None, screen);
+        if color.0 == u32::MAX {
+            return None;
+        }
+        let red = color.0 as u8;
+        let green = (color.0 >> 8) as u8;
+        let blue = (color.0 >> 16) as u8;
+        Some((red, green, blue))
+    }
+}
+
+/// True when the window under the point belongs to the toolkit itself.
+fn toolkit_window_at(point: Point) -> bool {
+    let window = unsafe {
+        WindowFromPoint(POINT {
+            x: point.x,
+            y: point.y,
+        })
+    };
+    if window.is_null() {
+        return false;
+    }
+    let mut process = 0u32;
+    unsafe { GetWindowThreadProcessId(window, &mut process) };
+    process == std::process::id()
+}
+
+/// Places the Loupe beside the cursor, flipping when it would leave the
+/// primary work area so the crop under the cursor is never covered.
+// shortcut: placement uses the primary work area; off-primary monitors may
+// clip until monitor-aware placement is added.
+fn loupe_position(at: Point, size: slint::PhysicalSize) -> (i32, i32) {
+    let area = primary_work_area();
+    let right = area.x + area.width as i32;
+    let bottom = area.y + area.height as i32;
+    let mut x = at.x + 24;
+    if x + size.width as i32 > right {
+        x = at.x - 24 - size.width as i32;
+    }
+    let mut y = at.y + 24;
+    if y + size.height as i32 > bottom {
+        y = at.y - 24 - size.height as i32;
+    }
+    (x.max(area.x), y.max(area.y))
 }
 
 #[cfg(test)]
