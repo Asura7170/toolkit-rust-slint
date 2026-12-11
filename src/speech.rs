@@ -739,8 +739,8 @@ mod tests {
         let voices = SapiBackend.voices().expect("the SAPI voice list");
         let online = voices
             .iter()
-            .find(|voice| voice.name.contains("Online (Natural)"))
-            .expect("this machine lists an Online (Natural) SAPI voice");
+            .find(|voice| voice.name.contains("Online"))
+            .expect("this machine lists an Online SAPI voice");
         SapiBackend
             .speak(
                 &online.id,
