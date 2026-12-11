@@ -1,10 +1,12 @@
-import { LineEdit, ListView, VerticalBox } from "std-widgets.slint";
+import { Button, LineEdit, ListView, VerticalBox } from "std-widgets.slint";
 
 export struct ResultRow {
     title: string,
     subtitle: string,
     icon: image,
     has-icon: bool,
+    swatch: color = #00000000,
+    has-swatch: bool = false,
 }
 
 export struct KeywordSet {
@@ -14,6 +16,12 @@ export struct KeywordSet {
     clipboard: string,
     timer: string,
     capture: string,
+}
+
+export struct LlmSetup {
+    endpoint: string,
+    model: string,
+    api-key: string,
 }
 
 export component Bar inherits Window {
@@ -114,6 +122,17 @@ export component Bar inherits Window {
                             }
                         }
 
+                        if row.has-swatch : VerticalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 20px;
+                                height: 20px;
+                                border-radius: 4px;
+                                background: row.swatch;
+                            }
+                        }
+
                         VerticalLayout {
                             alignment: center;
                             spacing: 2px;
@@ -143,7 +162,7 @@ export component Bar inherits Window {
 export component Settings inherits Window {
     title: "Settings";
     width: 480px;
-    height: 440px;
+    height: 620px;
     background: #f7f7f8;
 
     in-out property <string> calculator-keyword: "1";
@@ -152,8 +171,14 @@ export component Settings inherits Window {
     in-out property <string> clipboard-keyword: "p";
     in-out property <string> timer-keyword: "t";
     in-out property <string> capture-keyword: "x";
+    in-out property <string> llm-endpoint;
+    in-out property <string> llm-model;
+    in-out property <string> llm-api-key;
+    in-out property <string> llm-status;
 
     callback keywords-edited(KeywordSet);
+    callback llm-saved(LlmSetup);
+    callback llm-test-requested();
 
     VerticalBox {
         padding: 24px;
@@ -336,6 +361,149 @@ export component Settings inherits Window {
                         });
                     }
                 }
+            }
+        }
+
+        Text {
+            text: "LLM";
+            color: #1b1e24;
+            font-size: 15px;
+        }
+
+        Text {
+            text: "The endpoint URL, model and API key are configured once. The key is stored in Windows Credential Manager, never in the settings file.";
+            color: #4a4f59;
+            font-size: 13px;
+            wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Endpoint URL";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.llm-endpoint;
+                    placeholder-text: "https://api.example.com/v1";
+                    horizontal-stretch: 1;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Model";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.llm-model;
+                    placeholder-text: "Model name";
+                    horizontal-stretch: 1;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "API key";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.llm-api-key;
+                    input-type: password;
+                    placeholder-text: "Stored in Windows Credential Manager";
+                    horizontal-stretch: 1;
+                }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+
+            Button {
+                text: "Save";
+                clicked => {
+                    root.llm-saved({
+                        endpoint: root.llm-endpoint,
+                        model: root.llm-model,
+                        api-key: root.llm-api-key,
+                    });
+                }
+            }
+
+            Button {
+                text: "Test";
+                clicked => {
+                    root.llm-test-requested();
+                }
+            }
+        }
+
+        Text {
+            text: root.llm-status;
+            color: #4a4f59;
+            font-size: 13px;
+            wrap: word-wrap;
+            visible: root.llm-status != "";
+        }
+    }
+}
+
+export component TimerAlert inherits Window {
+    title: "Timer";
+    width: 340px;
+    height: 160px;
+    no-frame: true;
+    always-on-top: true;
+    background: #15171c;
+
+    in property <string> message: "Timer finished";
+
+    callback dismissed();
+
+    VerticalBox {
+        padding: 20px;
+        spacing: 12px;
+        alignment: center;
+
+        Text {
+            text: "Timer";
+            color: #8b93a1;
+            font-size: 13px;
+            horizontal-alignment: center;
+        }
+
+        Text {
+            text: root.message;
+            color: #e6e9ef;
+            font-size: 20px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+
+        Button {
+            text: "Dismiss";
+            clicked => {
+                root.dismissed();
             }
         }
     }

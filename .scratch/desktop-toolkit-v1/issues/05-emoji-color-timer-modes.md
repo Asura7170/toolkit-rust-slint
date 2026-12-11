@@ -4,10 +4,10 @@
 
 **Blocked by:** 02: Bar query routing and calculator mode.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Typing a word like heart shows the matching emoji first; Enter inserts it into the active Windows app
-- [ ] Typing a color name or a hex value shows the swatch; selecting it copies the HEX value
-- [ ] Typing 5h + Enter starts a 5-hour Timer; a short test duration alerts on screen at expiry
-- [ ] All three modes stop applying global results while active, per the routing rules
-- [ ] Emoji/color datasets are English-only in v1 and loaded without network
+- [x] Typing a word like heart shows the matching emoji first; Enter inserts it into the active Windows app
+- [x] Typing a color name or a hex value shows the swatch; selecting it copies the HEX value
+- [x] Typing 5h + Enter starts a 5-hour Timer; a short test duration alerts on screen at expiry
+- [x] All three modes stop applying global results while active, per the routing rules
+- [x] Emoji/color datasets are English-only in v1 and loaded without network
