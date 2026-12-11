@@ -1,0 +1,110 @@
+import { VerticalBox } from "std-widgets.slint";
+
+export component Bar inherits Window {
+    title: "Bar";
+    width: 580px;
+    height: 132px;
+    no-frame: true;
+    always-on-top: true;
+    background: #15171c;
+    forward-focus: query;
+
+    callback hide-requested();
+
+    key-scope := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.hide-requested();
+                accept
+            } else {
+                reject
+            }
+        }
+
+        VerticalBox {
+            padding: 12px;
+            spacing: 8px;
+
+            Rectangle {
+                height: 48px;
+                border-radius: 8px;
+                background: #0e1015;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+
+                    query := TextInput {
+                        font-size: 17px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "Search";
+                    color: #8b93a1;
+                    font-size: 17px;
+                    x: 13px;
+                    y: 13px;
+                    visible: query.text == "";
+                }
+            }
+
+            Text {
+                text: "No Favorites or Recents yet";
+                color: #8b93a1;
+                font-size: 13px;
+            }
+        }
+    }
+}
+
+export component Settings inherits Window {
+    title: "Settings";
+    width: 480px;
+    height: 360px;
+    background: #f7f7f8;
+
+    VerticalBox {
+        padding: 24px;
+
+        Text {
+            text: "Settings";
+            color: #1b1e24;
+            font-size: 22px;
+            font-weight: 600;
+        }
+    }
+}
+
+export component Tray inherits SystemTrayIcon {
+    icon: @image-url("icons/toolkit.png");
+    tooltip: "Toolkit";
+
+    callback toggle-bar();
+    callback settings-requested();
+    callback quit-requested();
+
+    clicked => {
+        root.toggle-bar();
+    }
+
+    Menu {
+        MenuItem {
+            title: "Settings";
+            activated => {
+                root.settings-requested();
+            }
+        }
+
+        MenuSeparator {}
+
+        MenuItem {
+            title: "Quit";
+            activated => {
+                root.quit-requested();
+            }
+        }
+    }
+}
