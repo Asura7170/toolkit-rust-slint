@@ -2,10 +2,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use toolkit::hotkeys::{Chord, Hotkeys};
 use toolkit::library::{DownloadCandidate, Favorite};
 use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
+use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
 use toolkit::settings::{Keywords, Settings};
 use toolkit::{top_center_position, LlmServices, Shell, ShellEvent, ShellPlatform, WorkArea};
 
@@ -27,6 +29,29 @@ struct FakePlatform {
     inserted: Vec<String>,
     insertion_works: bool,
     alerts: Vec<String>,
+    hotkeys: Option<Hotkeys>,
+    selection_mode: bool,
+    popup_visible: bool,
+    popup_actions: Vec<String>,
+    popup_point: Option<Point>,
+    result_visible: bool,
+    result_text: Option<String>,
+    result_can_replace: bool,
+    result_status: String,
+    release: Option<Point>,
+    escape: bool,
+    cursor: Point,
+    uia: UiaRead,
+    classic: Option<String>,
+    surface: Surface,
+    clipboard: ClipboardPayload,
+    simulated_text: Option<String>,
+    simulate_calls: usize,
+    restored: Vec<ClipboardPayload>,
+    still_there: bool,
+    target: Option<Target>,
+    inserted_into: Vec<(Target, String)>,
+    insert_works: bool,
     programs: Vec<Program>,
     downloads: Vec<DownloadCandidate>,
     opened: Vec<LaunchTarget>,
@@ -58,6 +83,29 @@ impl FakePlatform {
             inserted: Vec::new(),
             insertion_works: true,
             alerts: Vec::new(),
+            hotkeys: None,
+            selection_mode: false,
+            popup_visible: false,
+            popup_actions: Vec::new(),
+            popup_point: None,
+            result_visible: false,
+            result_text: None,
+            result_can_replace: false,
+            result_status: String::new(),
+            release: None,
+            escape: false,
+            cursor: Point { x: 0, y: 0 },
+            uia: UiaRead::NoSelection,
+            classic: None,
+            surface: Surface::Other,
+            clipboard: ClipboardPayload::Text("prior clipboard".to_string()),
+            simulated_text: None,
+            simulate_calls: 0,
+            restored: Vec::new(),
+            still_there: false,
+            target: None,
+            inserted_into: Vec::new(),
+            insert_works: true,
             programs: Vec::new(),
             downloads: Vec::new(),
             opened: Vec::new(),
@@ -79,12 +127,56 @@ impl FakePlatform {
 }
 
 impl ShellPlatform for FakePlatform {
-    fn register_hotkey(&mut self) -> Result<(), String> {
+    fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String> {
         if let Some(error) = &self.hotkey_error {
             return Err(error.clone());
         }
         self.hotkey_registered = true;
+        self.hotkeys = Some(hotkeys.clone());
         Ok(())
+    }
+
+    fn shell_event_for_hotkey(&self, _id: u32) -> Option<ShellEvent> {
+        None
+    }
+
+    fn set_selection_mode(&mut self, active: bool) {
+        self.selection_mode = active;
+        if !active {
+            self.release = None;
+        }
+    }
+
+    fn show_popup(&mut self, actions: &[String], at: Point) {
+        self.popup_visible = true;
+        self.popup_actions = actions.to_vec();
+        self.popup_point = Some(at);
+    }
+
+    fn hide_popup(&mut self) {
+        self.popup_visible = false;
+    }
+
+    fn popup_visible(&self) -> bool {
+        self.popup_visible
+    }
+
+    fn show_result(&mut self, text: &str, can_replace: bool) {
+        self.result_visible = true;
+        self.result_text = Some(text.to_string());
+        self.result_can_replace = can_replace;
+    }
+
+    fn set_result_status(&mut self, text: &str) {
+        self.result_status = text.to_string();
+    }
+
+    fn hide_result(&mut self) {
+        self.result_visible = false;
+    }
+
+    fn result_visible(&self) -> bool {
+        self.result_visible
     }
 
     fn show_bar(&mut self) {
@@ -178,6 +270,61 @@ impl ShellPlatform for FakePlatform {
     }
 }
 
+impl SelectionProbe for FakePlatform {
+    fn uia_selection(&self, _point: Point) -> UiaRead {
+        self.uia.clone()
+    }
+
+    fn classic_selection(&self, _point: Point) -> Option<String> {
+        self.classic.clone()
+    }
+
+    fn surface(&self, _point: Point) -> Surface {
+        self.surface
+    }
+
+    fn clipboard_payload(&self) -> ClipboardPayload {
+        self.clipboard.clone()
+    }
+
+    fn simulate_copy(&mut self) -> Option<String> {
+        self.simulate_calls += 1;
+        self.simulated_text.clone()
+    }
+
+    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
+        self.restored.push(prior.clone());
+    }
+
+    fn selection_target(&self, _point: Point) -> Option<Target> {
+        self.target
+    }
+
+    fn selection_still_there(&self, target: Target, _point: Point, _text: &str) -> bool {
+        self.still_there && Some(target) == self.target
+    }
+
+    fn insert_into(&mut self, target: Target, text: &str) -> bool {
+        if !self.insert_works {
+            return false;
+        }
+        self.inserted_into.push((target, text.to_string()));
+        true
+    }
+
+    fn take_selection_release(&mut self) -> Option<Point> {
+        self.release.take()
+    }
+
+    fn escape_pressed(&self) -> bool {
+        self.escape
+    }
+
+    fn cursor(&self) -> Point {
+        self.cursor
+    }
+}
+
 #[derive(Clone, Copy)]
 enum FakeAnswer {
     Reply(&'static str),
@@ -247,8 +394,17 @@ fn shell_with_llm(
     api_key: Option<&str>,
     credentials: FakeCredentials,
 ) -> Shell<FakePlatform> {
+    shell_with_llm_on(FakePlatform::new(), chat, api_key, credentials)
+}
+
+fn shell_with_llm_on(
+    platform: FakePlatform,
+    chat: Arc<FakeChat>,
+    api_key: Option<&str>,
+    credentials: FakeCredentials,
+) -> Shell<FakePlatform> {
     Shell::with_llm(
-        FakePlatform::new(),
+        platform,
         configured_settings(),
         None,
         LlmServices {
@@ -746,6 +902,389 @@ fn favorites_added_and_removed_in_settings_update_the_bar_and_the_file() {
 
 fn fs_remove(path: &std::path::Path) {
     std::fs::remove_file(path).ok();
+}
+
+#[test]
+fn an_endpoint_failure_opens_the_result_without_replace() {
+    let chat = FakeChat::new(FakeAnswer::Unreachable);
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Original.".to_string());
+    platform.target = Some(Target(4));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    let text = shell.platform().result_text.clone().expect("error");
+    assert!(text.contains("did not answer"), "{text}");
+    assert!(
+        !shell.platform().result_can_replace,
+        "an error message is never offered as a replacement"
+    );
+}
+
+#[test]
+fn starting_registers_the_bar_and_both_popup_hotkeys() {
+    let shell = Shell::new(FakePlatform::new());
+
+    let hotkeys = shell
+        .platform()
+        .hotkeys
+        .as_ref()
+        .expect("registered hotkeys");
+    assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
+    assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
+}
+
+#[test]
+fn selection_mode_arms_the_hook_and_escape_cancels_it() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    assert!(shell.selection_mode());
+    assert!(shell.platform().selection_mode);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+
+    assert!(!shell.selection_mode(), "Escape cancels Selection mode");
+    assert!(
+        !shell.platform().selection_mode,
+        "the mouse hook is removed"
+    );
+}
+
+#[test]
+fn escape_cancels_selection_mode_from_the_keyboard_path() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.handle(ShellEvent::Escape);
+
+    assert!(!shell.selection_mode());
+    assert!(!shell.platform().selection_mode);
+}
+
+#[test]
+fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A selected paragraph.".to_string());
+    platform.target = Some(Target(7));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    assert!(!shell.platform().popup_visible, "never mid-drag");
+
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+
+    assert!(shell.platform().popup_visible, "the Popup opens on release");
+    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "UI Automation needed no copy"
+    );
+    assert!(!shell.selection_mode(), "one drag ends Selection mode");
+}
+
+#[test]
+fn a_password_selection_yields_nothing_and_no_popup() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Password;
+    platform.classic = Some("hunter2".to_string());
+    platform.simulated_text = Some("also secret".to_string());
+    platform.target = Some(Target(7));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.platform_mut().release = Some(Point { x: 10, y: 10 });
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "a password never falls back to a simulated copy"
+    );
+    assert!(shell.platform().restored.is_empty());
+}
+
+#[test]
+fn a_terminal_selection_gets_no_simulated_copy_and_no_popup() {
+    let mut platform = FakePlatform::new();
+    platform.surface = Surface::Terminal;
+    platform.simulated_text = Some("would be an interrupt".to_string());
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.platform_mut().release = Some(Point { x: 12, y: 12 });
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "Ctrl+C in a terminal is an interrupt, never a copy"
+    );
+}
+
+#[test]
+fn a_file_clipboard_blocks_the_simulated_copy() {
+    let mut platform = FakePlatform::new();
+    platform.clipboard = ClipboardPayload::Files;
+    platform.simulated_text = Some("not read".to_string());
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.platform_mut().release = Some(Point { x: 5, y: 5 });
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().simulate_calls, 0);
+}
+
+#[test]
+fn the_selected_text_hotkey_opens_the_popup_without_selection_mode() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Already selected text".to_string());
+    platform.cursor = Point { x: 50, y: 60 };
+    platform.target = Some(Target(9));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 50, y: 60 }));
+    assert!(!shell.selection_mode());
+}
+
+#[test]
+fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A long selected paragraph.".to_string());
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the Popup closes on the action"
+    );
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint...")
+    );
+
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Short summary.")
+    );
+    assert!(
+        shell.platform().result_can_replace,
+        "the target still holds the selection"
+    );
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("Summarize"), "{:?}", calls[0].2);
+    assert!(
+        calls[0].2.contains("A long selected paragraph."),
+        "the selected text reached the instruction: {:?}",
+        calls[0].2
+    );
+
+    shell.handle(ShellEvent::ResultCopy);
+
+    assert_eq!(
+        shell.platform().copied.last().map(String::as_str),
+        Some("Short summary.")
+    );
+    assert_eq!(shell.platform().result_status, "Copied.");
+}
+
+#[test]
+fn the_translate_action_uses_its_own_instruction() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Traducción."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Hola.".to_string());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("Translate"), "{:?}", calls[0].2);
+    assert!(calls[0].2.contains("Hola."), "{:?}", calls[0].2);
+}
+
+#[test]
+fn replace_is_offered_only_when_the_selection_is_still_held() {
+    for still_there in [true, false] {
+        let chat = FakeChat::new(FakeAnswer::Reply("Answer."));
+        let mut platform = FakePlatform::new();
+        platform.uia = UiaRead::Text("Original.".to_string());
+        platform.target = Some(Target(4));
+        platform.still_there = still_there;
+        let mut shell =
+            shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+        shell.handle(ShellEvent::SelectedTextHotkey);
+        shell.handle(ShellEvent::PopupAction(0));
+        poll_until(&mut shell, |platform| {
+            platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+        });
+
+        assert_eq!(
+            shell.platform().result_can_replace,
+            still_there,
+            "Replace is offered exactly when the selection is still held"
+        );
+    }
+}
+
+#[test]
+fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Replacement text."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Old text.".to_string());
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    shell.handle(ShellEvent::ResultReplace);
+
+    assert_eq!(
+        shell.platform().inserted_into,
+        [(Target(11), "Replacement text.".to_string())]
+    );
+    assert!(!shell.platform().popup_visible);
+    assert!(!shell.platform().result_visible);
+}
+
+#[test]
+fn a_failed_replacement_copies_the_text_and_says_so() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Answer."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Original.".to_string());
+    platform.target = Some(Target(4));
+    platform.still_there = true;
+    platform.insert_works = false;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    shell.handle(ShellEvent::ResultReplace);
+
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().copied.last().map(String::as_str),
+        Some("Answer.")
+    );
+    assert!(shell.platform().result_status.contains("copied"));
+}
+
+#[test]
+fn escape_dismisses_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::Escape);
+
+    assert!(!shell.platform().popup_visible);
+    assert!(!shell.selection_mode());
+}
+
+#[test]
+fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
+    let path = temp_settings_path("hotkeys");
+    fs_remove(&path);
+    let mut shell =
+        Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path.clone()));
+
+    shell.handle(ShellEvent::HotkeysChanged {
+        selection_mode: "Ctrl+Shift+F5".to_string(),
+        selected_text: "Alt+Win+1".to_string(),
+    });
+
+    let expected = Hotkeys {
+        selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
+        selected_text: Chord::parse("Alt+Win+1").expect("chord"),
+    };
+    assert_eq!(shell.platform().hotkeys.as_ref(), Some(&expected));
+    assert_eq!(Settings::load(&path).hotkeys, expected);
+
+    shell.handle(ShellEvent::HotkeysChanged {
+        selection_mode: "Q".to_string(),
+        selected_text: "Ctrl+Alt+W".to_string(),
+    });
+    assert_eq!(
+        shell.platform().hotkeys.as_ref(),
+        Some(&expected),
+        "an invalid chord changes nothing"
+    );
+
+    fs_remove(&path);
+}
+
+#[test]
+fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
+    let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(!shell.platform().popup_visible);
+    assert!(shell.platform().result_visible);
+    let notice = shell.platform().result_text.clone().expect("notice");
+    assert!(notice.contains("API key"), "{notice}");
+    assert!(!shell.platform().result_can_replace);
+    assert!(chat.calls().is_empty(), "nothing is sent without a key");
 }
 
 fn program(name: &str, target: &str) -> Program {
