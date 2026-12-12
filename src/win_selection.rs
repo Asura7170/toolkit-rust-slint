@@ -11,11 +11,17 @@ use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
 use windows::Win32::Foundation::POINT as WPOINT;
+use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
 };
+use windows::Win32::System::Ole::{
+    SafeArrayAccessData, SafeArrayDestroy, SafeArrayGetLBound, SafeArrayGetUBound,
+    SafeArrayUnaccessData,
+};
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
+    UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
@@ -39,7 +45,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WM_LBUTTONDOWN, WM_LBUTTONUP,
 };
 
-use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
+use crate::selection::{
+    ClipboardPayload, CurrentSelection, Point, SelectionProbe, Surface, Target, UiaRead,
+};
 
 /// The window classes and programs where Ctrl+C is an interrupt, not a copy.
 const TERMINAL_CLASS_HINTS: &[&str] = &[
@@ -84,6 +92,7 @@ pub struct WindowsSelection {
     mouse_hook: Option<windows_sys::Win32::UI::WindowsAndMessaging::HHOOK>,
     selection_mode: bool,
     picker: bool,
+    watch: bool,
 }
 
 impl WindowsSelection {
@@ -92,6 +101,7 @@ impl WindowsSelection {
             mouse_hook: None,
             selection_mode: false,
             picker: false,
+            watch: false,
         }
     }
 
@@ -101,6 +111,17 @@ impl WindowsSelection {
         self.selection_mode = active;
         if !active {
             DRAGGING.store(false, Ordering::Release);
+        }
+        self.sync_hook();
+    }
+
+    /// Keeps the mouse hook installed so finished drags anywhere can raise
+    /// the automatic Popup; the callback still only stores atomics.
+    pub fn set_watch(&mut self, active: bool) {
+        self.watch = active;
+        if !active {
+            DRAGGING.store(false, Ordering::Release);
+            RELEASED.store(false, Ordering::Release);
         }
         self.sync_hook();
     }
@@ -116,6 +137,13 @@ impl WindowsSelection {
         self.sync_hook();
     }
 
+    /// The focused element's live selection, read-only: text plus the end
+    /// of its last line. Walks a few ancestors because some apps focus an
+    /// inner element while the TextPattern lives on its container.
+    pub fn focused_selection(&self) -> Option<CurrentSelection> {
+        with_uia(|uia| unsafe { focused_probe(uia) }).flatten()
+    }
+
     pub fn take_pick_click(&mut self) -> Option<Point> {
         if PICKED.swap(false, Ordering::AcqRel) {
             Some(Point {
@@ -128,7 +156,7 @@ impl WindowsSelection {
     }
 
     fn sync_hook(&mut self) {
-        let wanted = self.selection_mode || self.picker;
+        let wanted = self.selection_mode || self.picker || self.watch;
         if wanted {
             if self.mouse_hook.is_some() {
                 return;
@@ -165,6 +193,10 @@ impl Default for WindowsSelection {
 impl SelectionProbe for WindowsSelection {
     fn uia_selection(&self, point: Point) -> UiaRead {
         uia_probe(point)
+    }
+
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        self.focused_selection()
     }
 
     fn classic_selection(&self, point: Point) -> Option<String> {
@@ -350,18 +382,19 @@ thread_local! {
     static UIA: RefCell<Option<IUIAutomation>> = const { RefCell::new(None) };
 }
 
-/// One UI Automation pass: password guard, terminal hint and selected text.
-fn uia_probe(point: Point) -> UiaRead {
+fn with_uia<R>(run: impl FnOnce(&IUIAutomation) -> R) -> Option<R> {
     UIA.with(|slot| {
         let mut slot = slot.borrow_mut();
         if slot.is_none() {
             *slot = create_uia();
         }
-        let Some(uia) = slot.as_ref() else {
-            return UiaRead::NoSelection;
-        };
-        unsafe { probe_element(uia, point) }
+        slot.as_ref().map(|uia| run(uia))
     })
+}
+
+/// One UI Automation pass: password guard, terminal hint and selected text.
+fn uia_probe(point: Point) -> UiaRead {
+    with_uia(|uia| unsafe { probe_element(uia, point) }).unwrap_or(UiaRead::NoSelection)
 }
 
 fn create_uia() -> Option<IUIAutomation> {
@@ -444,6 +477,104 @@ unsafe fn probe_element(uia: &IUIAutomation, point: Point) -> UiaRead {
     } else {
         UiaRead::Text(text)
     }
+}
+
+/// Must run inside the UIA thread-local borrow. The focused element is the
+/// query: a selection left behind in some other window must never count.
+unsafe fn focused_probe(uia: &IUIAutomation) -> Option<CurrentSelection> {
+    let Ok(mut element) = uia.GetFocusedElement() else {
+        return None;
+    };
+    let walker = uia.ControlViewWalker().ok();
+    for _ in 0..6 {
+        if element
+            .CurrentIsPassword()
+            .map(|value| value.as_bool())
+            .unwrap_or(false)
+        {
+            return Some(CurrentSelection {
+                text: String::new(),
+                end: None,
+                password: true,
+            });
+        }
+        if let Ok(pattern) =
+            element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+        {
+            return selection_from_pattern(&pattern);
+        }
+        let Some(walker) = walker.as_ref() else {
+            break;
+        };
+        match walker.GetParentElement(&element) {
+            Ok(parent) => element = parent,
+            Err(_) => break,
+        }
+    }
+    None
+}
+
+unsafe fn selection_from_pattern(pattern: &IUIAutomationTextPattern) -> Option<CurrentSelection> {
+    let ranges = pattern.GetSelection().ok()?;
+    let mut text = String::new();
+    let mut last: Option<IUIAutomationTextRange> = None;
+    for index in 0..ranges.Length().unwrap_or(0) {
+        let Ok(range) = ranges.GetElement(index) else {
+            continue;
+        };
+        if let Ok(value) = range.GetText(-1) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&value.to_string());
+        }
+        last = Some(range);
+    }
+    let end = last.as_ref().and_then(|range| bounding_end(range));
+    Some(CurrentSelection {
+        text,
+        end,
+        password: false,
+    })
+}
+
+/// Bottom-right of the last line of the range; None when the app exposes no
+/// rectangles, leaving the caller to anchor at the cursor instead.
+unsafe fn bounding_end(range: &IUIAutomationTextRange) -> Option<Point> {
+    let array = range.GetBoundingRectangles().ok()?;
+    if array.is_null() {
+        return None;
+    }
+    selection_end(&safe_array_f64(array))
+}
+
+/// Copies a 1-D SAFEARRAY of doubles and frees it; empty on any failure.
+unsafe fn safe_array_f64(array: *mut SAFEARRAY) -> Vec<f64> {
+    let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
+    if SafeArrayAccessData(array, &mut data).is_err() || data.is_null() {
+        let _ = SafeArrayDestroy(array);
+        return Vec::new();
+    }
+    let values = match (SafeArrayGetLBound(array, 1), SafeArrayGetUBound(array, 1)) {
+        (Ok(low), Ok(high)) if high >= low => {
+            let count = (high - low + 1) as usize;
+            std::slice::from_raw_parts(data as *const f64, count).to_vec()
+        }
+        _ => Vec::new(),
+    };
+    let _ = SafeArrayUnaccessData(array);
+    let _ = SafeArrayDestroy(array);
+    values
+}
+
+/// The end of a selection from its rectangle quadruples (x, y, width,
+/// height per line): the bottom-right corner of the last one.
+fn selection_end(rects: &[f64]) -> Option<Point> {
+    let quad = rects.chunks_exact(4).last()?;
+    Some(Point {
+        x: (quad[0] + quad[2]).round() as i32,
+        y: (quad[1] + quad[3]).round() as i32,
+    })
 }
 
 fn clipboard_payload() -> ClipboardPayload {
@@ -657,7 +788,8 @@ fn process_id(window: HWND) -> u32 {
 
 #[cfg(test)]
 mod tests {
-    use super::{is_edit_class, is_terminal_class};
+    use super::{is_edit_class, is_terminal_class, selection_end};
+    use crate::selection::Point;
 
     fn is_terminal_process(name: &str) -> bool {
         super::TERMINAL_EXES.contains(&name.to_ascii_lowercase().as_str())
@@ -671,6 +803,19 @@ mod tests {
         for class in ["Button", "Static", "EditBoxes", "Chrome_WidgetWin_1"] {
             assert!(!is_edit_class(class), "{class}");
         }
+    }
+
+    #[test]
+    fn selection_end_is_the_bottom_right_of_the_last_line() {
+        // Two lines: (10, 20, 100x15) then (10, 35, 40x15).
+        let rects = [10.0, 20.0, 100.0, 15.0, 10.0, 35.0, 40.0, 15.0];
+        assert_eq!(selection_end(&rects), Some(Point { x: 50, y: 50 }));
+        assert_eq!(selection_end(&[]), None);
+        assert_eq!(
+            selection_end(&[1.0, 2.0, 3.0]),
+            None,
+            "partial quadruples read nothing"
+        );
     }
 
     #[test]

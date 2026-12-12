@@ -85,6 +85,16 @@ pub struct Selection {
     pub source: Source,
 }
 
+/// The live selection reported by the read-only platform query behind the
+/// automatic Popup: its text, the end of its last line when the app exposes
+/// rectangles, and whether it lives in a password field.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CurrentSelection {
+    pub text: String,
+    pub end: Option<Point>,
+    pub password: bool,
+}
+
 /// The raw platform operations the selection pipeline needs. The real
 /// implementation is `win_selection`; tests use a scripted fake.
 pub trait SelectionProbe {
@@ -106,6 +116,12 @@ pub trait SelectionProbe {
     /// Focuses the target and types the replacement over the live selection.
     fn insert_into(&mut self, _target: Target, _text: &str) -> bool {
         false
+    }
+
+    /// The current text selection of the focused element, read without
+    /// touching the Clipboard. None when the platform cannot report one.
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        None
     }
 
     /// One finished mouse drag in Selection mode, if any.
