@@ -1,0 +1,95 @@
+# cargo-deny gate for the Toolkit release (ticket 15).
+#
+# The toolkit itself is MIT (see LICENSE). The graph below was taken from
+# `cargo deny list` on the full lockfile (all targets), so Linux-only
+# dependencies (ashpd, rustls, ...) are gated too, not just the Windows build.
+# Every non-core licence below carries its justification inline; anything
+# not listed here fails `cargo deny check`.
+
+[graph]
+# No target restriction on purpose: the full resolve graph is checked.
+
+[bans]
+# Duplicate major versions of foundational crates (bitflags, hashbrown,
+# windows-sys, ...) are a fact of the current dependency graph; they stay
+# visible as warnings instead of failing the release gate.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[advisories]
+# Vulnerabilities fail the gate by default in cargo-deny 0.22 (the old
+# `vulnerability` key was removed). The ignores below cover only
+# *unmaintained* advisories (no known vulnerability), each with its
+# RUSTSEC id and reason; a vulnerability advisory must never be added here
+# without fixing or removing the crate first.
+unmaintained = "all"
+unsound = "all"
+ignore = [
+    # paste: transitive proc-macro helper, no maintained replacement in
+    # the current graph.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained transitive dependency; no vulnerability known" },
+    # ttf-parser: author declared it unmaintained; reached via fontique/Slint.
+    { id = "RUSTSEC-2026-0192", reason = "unmaintained (author notice); no vulnerability known" },
+    # zvariant / zbus_names / zvariant_derive: D-Bus stack under ashpd on
+    # Linux; upstream split these crates and marked the old ones stale.
+    { id = "RUSTSEC-2026-0370", reason = "unmaintained zvariant on the Linux ashpd path; no vulnerability known" },
+    { id = "RUSTSEC-2026-0371", reason = "unmaintained zbus_names on the Linux ashpd path; no vulnerability known" },
+    { id = "RUSTSEC-2026-0372", reason = "unmaintained zvariant_derive on the Linux ashpd path; no vulnerability known" },
+    # pin-utils: tiny transitive helper (futures family).
+    { id = "RUSTSEC-2026-0441", reason = "unmaintained transitive dependency; no vulnerability known" },
+    # chrono: transitive through the graph; all versions flagged.
+    { id = "RUSTSEC-2026-0543", reason = "unmaintained transitive dependency; no vulnerability known" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+
+[licenses]
+allow = [
+    # The project licence, and most of the graph.
+    "MIT",
+    # Apache-2.0 covers the rest of the core graph, including oar-ocr,
+    # ort (the ONNX Runtime bindings) with the bundled PP-OCRv6 models,
+    # and msedge-tts.
+    "Apache-2.0",
+    # rustix / linux-raw-sys / wasi family (OR branches beside Apache-2.0/MIT).
+    "Apache-2.0 WITH LLVM-exception",
+    # Permissive licences carried by ordinary utility crates.
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "CC0-1.0",
+    "0BSD",
+    "MIT-0",
+    # BSL-1.0: clipboard-win, clipper2-rust and error-code, reached through
+    # the arboard clipboard stack. Boost's licence is permissive.
+    "BSL-1.0",
+    # CDLA-Permissive-2.0: the webpki-roots CA data tables used by rustls
+    # on Linux.
+    "CDLA-Permissive-2.0",
+    # The Slint crates are published as `GPL-3.0-only OR
+    # LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`.
+    # The two royalty-free branches are the ones this MIT project relies
+    # on; GPL-3.0-only is deliberately NOT allowed.
+    "LicenseRef-Slint-Royalty-free-2.0",
+    "LicenseRef-Slint-Software-3.0",
+]
+
+# MPL-2.0 is allowed for this one crate only (reached transitively through
+# the confuse/config stack): option-ext@0.2.0.
+[[licenses.exceptions]]
+allow = ["MPL-2.0"]
+name = "option-ext"
+version = "*"
+
+# NCSA is one half of libfuzzer-sys' `(MIT OR Apache-2.0) AND NCSA`
+# expression; it is a build-time fuzz-harness dependency, never shipped
+# logic: libfuzzer-sys@0.4.13.
+[[licenses.exceptions]]
+allow = ["NCSA"]
+name = "libfuzzer-sys"
+version = "*"
