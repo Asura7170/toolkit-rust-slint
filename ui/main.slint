@@ -417,6 +417,9 @@ export component Settings inherits Window {
     in-out property <bool> autostart-enabled: true;
     in-out property <bool> sequence-enabled: true;
     in-out property <float> sequence-window: 300;
+    in-out property <[string]> sequence-actions: [];
+    in-out property <int> sequence-action-index: 0;
+    in-out property <string> sequence-action-name: "";
     in-out property <bool> auto-popup-enabled: true;
     in-out property <string> ocr-active: "small (bundled)";
     in-out property <bool> ocr-tiny-available: false;
@@ -440,7 +443,7 @@ export component Settings inherits Window {
     callback hotkeys-edited(HotkeySet);
     callback ocr-model-chosen(string);
     callback ocr-download-requested(string);
-    callback sequences-edited(bool, int);
+    callback sequences-edited(bool, int, string);
     callback auto-popup-edited(bool);
     callback autostart-edited(bool);
     callback caps-edited(string, string);
@@ -943,17 +946,17 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "On Windows, pressing Ctrl+C twice inside the window opens the Popup for the fresh copy. A single Ctrl+C still copies normally.";
+                text: "On Windows, pressing Ctrl+C twice inside the window runs the configured Action on the fresh copy. A single Ctrl+C still copies normally.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
             }
 
             CheckBox {
-                text: "Ctrl+C C opens the Popup";
+                text: "Ctrl+C C runs the configured Action";
                 checked <=> root.sequence-enabled;
                 toggled => {
-                    root.sequences-edited(root.sequence-enabled, root.sequence-window);
+                    root.sequences-edited(root.sequence-enabled, root.sequence-window, root.sequence-action-name);
                 }
             }
 
@@ -978,7 +981,7 @@ export component Settings inherits Window {
                     enabled: root.sequence-enabled;
                     horizontal-stretch: 1;
                     released(value) => {
-                        root.sequences-edited(root.sequence-enabled, round(value));
+                        root.sequences-edited(root.sequence-enabled, round(value), root.sequence-action-name);
                     }
                 }
 
@@ -991,8 +994,35 @@ export component Settings inherits Window {
                 }
             }
 
+            HorizontalLayout {
+                spacing: 8px;
+
+                Rectangle { preferred-width: 132px; min-width: 0px;
+                                    Text { width: parent.width;
+                    text: "Runs";
+                    color: #4a4f59;
+                    font-size: 14px; overflow: elide;
+                    vertical-alignment: center;
+                }
+                }
+
+                Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            ComboBox { width: parent.width;
+
+                        accessible-label: "Action the Direct shortcut runs";
+                        model: root.sequence-actions;
+                        current-index <=> root.sequence-action-index;
+                        enabled: root.sequence-enabled && root.sequence-actions.length > 0;
+                        selected(value) => {
+                            root.sequence-action-name = value;
+                            root.sequences-edited(root.sequence-enabled, round(root.sequence-window), value);
+                        }
+                    }
+                    }
+            }
+
             Text {
-                text: "The Ctrl+C C sequence uses a low-level keyboard hook. It observes keystrokes to detect the double chord and never stores or logs them, but some antivirus products may flag it. It does nothing over elevated windows or on the lock screen. When the sequence is disabled, a single Ctrl+C opens the Popup instead of copying.";
+                text: "The Ctrl+C C sequence uses a low-level keyboard hook. It observes keystrokes to detect the double chord and never stores or logs them, but some antivirus products may flag it. It does nothing over elevated windows or on the lock screen. When the sequence is disabled, a single Ctrl+C is the fallback chord instead of copying.";
                 color: #4a4f59;
                 font-size: 12px;
                 wrap: word-wrap;

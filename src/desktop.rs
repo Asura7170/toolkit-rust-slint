@@ -371,8 +371,15 @@ impl Desktop {
 
         let weak = shell.clone();
         self.settings
-            .on_sequences_edited(move |enabled, window_ms| {
-                dispatch(&weak, ShellEvent::SequencesChanged { enabled, window_ms });
+            .on_sequences_edited(move |enabled, window_ms, action| {
+                dispatch(
+                    &weak,
+                    ShellEvent::SequencesChanged {
+                        enabled,
+                        window_ms,
+                        action: action.to_string(),
+                    },
+                );
             });
 
         let weak = shell.clone();
@@ -1388,6 +1395,8 @@ impl ShellPlatform for Desktop {
         self.settings
             .set_sequence_window(f32::from(settings.sequences.window_ms));
         self.settings
+            .set_sequence_action_name(settings.sequences.direct_action.as_str().into());
+        self.settings
             .set_auto_popup_enabled(settings.auto_popup_enabled);
         self.settings
             .set_ocr_active(settings.ocr_model.label().into());
@@ -1469,6 +1478,19 @@ impl ShellPlatform for Desktop {
             .collect();
         self.settings
             .set_actions(ModelRc::new(VecModel::from(rows)));
+        self.settings
+            .set_sequence_actions(ModelRc::new(VecModel::from(
+                actions
+                    .iter()
+                    .map(|action| action.name.as_str().into())
+                    .collect::<Vec<slint::SharedString>>(),
+            )));
+        let target = self.settings.get_sequence_action_name().to_string();
+        let index = actions
+            .iter()
+            .position(|action| action.name == target)
+            .unwrap_or(0);
+        self.settings.set_sequence_action_index(index as i32);
     }
 
     fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>) {
