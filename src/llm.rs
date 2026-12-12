@@ -130,8 +130,8 @@ fn reply_content(body: &str) -> Result<String, LlmError> {
     Ok(content)
 }
 
-
 /// The Secret Service item attributes naming the stored LLM API key.
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn secret_attributes() -> std::collections::HashMap<String, String> {
     std::collections::HashMap::from([
         ("service".to_string(), "Toolkit".to_string()),
@@ -141,6 +141,7 @@ pub(crate) fn secret_attributes() -> std::collections::HashMap<String, String> {
 
 /// What a Secret Service search found for the stored key: a ready item
 /// path, a locked one to unlock first, or nothing.
+#[cfg(any(target_os = "linux", test))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SecretLookup {
     Unlocked(String),
@@ -148,6 +149,7 @@ pub(crate) enum SecretLookup {
     Missing,
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub(crate) fn secret_lookup(unlocked: &[String], locked: &[String]) -> SecretLookup {
     if let Some(path) = unlocked.first() {
         SecretLookup::Unlocked(path.clone())

@@ -61,6 +61,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    VK_CONTROL, VK_V,
 };
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -1270,7 +1271,33 @@ impl ShellPlatform for Desktop {
         if unsafe { GetForegroundWindow() } != target {
             return false;
         }
-        send_unicode(text)
+        if insert_via_paste(text) {
+            // Long text: write it to the Clipboard, paste with Ctrl+V,
+            // then put the prior Clipboard text back (best effort; only
+            // text is restored). Our own writes are kept out of the
+            // Clipboard list by sequence suppression in the shell.
+            let prior = <Self as SelectionProbe>::clipboard_payload(self);
+            let before = self.clipboard_listener.sequence();
+            self.copy_text(text);
+            for _ in 0..10 {
+                if self.clipboard_listener.sequence() != before {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !send_paste() {
+                return false;
+            }
+            // Give the target a moment to read the paste before the prior
+            // Clipboard text goes back.
+            std::thread::sleep(Duration::from_millis(50));
+            if let ClipboardPayload::Text(prior_text) = prior {
+                self.copy_text(&prior_text);
+            }
+            true
+        } else {
+            send_unicode(text)
+        }
     }
 
     fn show_timer_alert(&mut self, message: &str) {
@@ -1601,6 +1628,53 @@ fn unicode_inputs(text: &str) -> Vec<INPUT> {
             })
         })
         .collect()
+}
+
+/// Insertion pastes instead of typing Unicode past this many characters:
+/// per-code-unit SendInput gets slow and fragile on long text, while a
+/// paste is one clipboard write plus Ctrl+V.
+#[cfg(windows)]
+pub(crate) const INSERT_PASTE_MIN_CHARS: usize = 120;
+
+#[cfg(windows)]
+pub(crate) fn insert_via_paste(text: &str) -> bool {
+    text.chars().count() > INSERT_PASTE_MIN_CHARS
+}
+
+#[cfg(windows)]
+pub(crate) fn send_paste() -> bool {
+    // Ctrl down, V down, V up, Ctrl up.
+    let order = [
+        (VK_CONTROL, false),
+        (VK_V, false),
+        (VK_V, true),
+        (VK_CONTROL, true),
+    ];
+    let inputs: Vec<INPUT> = order
+        .into_iter()
+        .map(|(virtual_key, up)| {
+            let mut input: INPUT = unsafe { std::mem::zeroed() };
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous = INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: virtual_key,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            };
+            input
+        })
+        .collect();
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent == inputs.len() as u32
 }
 
 #[cfg(windows)]
@@ -2258,6 +2332,23 @@ mod tests {
         let image = super::shell_icon(&IconSource::File(path)).expect("a shell icon");
 
         assert!(image.size().width > 0 && image.size().height > 0);
+    }
+
+    #[test]
+    fn long_text_is_inserted_by_paste_and_short_text_by_unicode() {
+        assert!(!super::insert_via_paste("hello"));
+        assert!(
+            !super::insert_via_paste(&"x".repeat(120)),
+            "at the threshold"
+        );
+        assert!(
+            super::insert_via_paste(&"x".repeat(121)),
+            "past the threshold"
+        );
+        assert!(
+            super::insert_via_paste(&"\u{1f600}".repeat(121)),
+            "the threshold counts characters, not bytes"
+        );
     }
 
     #[test]
