@@ -1346,6 +1346,19 @@ fn the_master_toggle_gates_the_direct_shortcut() {
 }
 
 #[test]
+fn the_direct_shortcut_stays_silent_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.platform_mut().fullscreen = true;
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs over fullscreen");
+}
+
+#[test]
 fn the_direct_shortcut_runs_the_configured_action() {
     let chat = FakeChat::new(FakeAnswer::Reply("Short version"));
     let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());

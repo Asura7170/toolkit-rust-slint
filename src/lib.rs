@@ -1559,9 +1559,10 @@ impl<P: ShellPlatform> Shell<P> {
         if !self.settings.auto_popup_enabled {
             return;
         }
-        // Fullscreen silence (ticket 03) gates this chord exactly like
-        // the Popup; its platform query is not in this base yet, so the
-        // early return belongs here when it lands.
+        if self.foreground_fullscreen() {
+            self.last_clipboard_text = None;
+            return;
+        }
         let Some(copied) = self.last_clipboard_text.take() else {
             return;
         };
