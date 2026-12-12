@@ -15,11 +15,9 @@ use crate::ShellEvent;
 
 /// The shortcut ids bound through the GlobalShortcuts portal.
 pub const BAR_SHORTCUT_ID: &str = "bar";
-pub const SELECTED_TEXT_SHORTCUT_ID: &str = "selected-text";
 pub const DOUBLE_PRESS_SHORTCUT_ID: &str = "double-press";
 /// The platform-neutral ids the portal shortcuts answer to.
 pub const BAR_PORTAL_ID: u32 = 1;
-pub const SELECTED_TEXT_PORTAL_ID: u32 = 2;
 pub const DOUBLE_PRESS_PORTAL_ID: u32 = 3;
 
 /// The portal trigger for a chord, e.g. ALT+space for Alt+Space.
@@ -71,12 +69,6 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
         trigger: portal_trigger(&bar_chord),
     }];
     let mut refusals = Vec::new();
-    if hotkeys.selected_text != bar_chord {
-        plan.push(ShortcutPlan {
-            id: SELECTED_TEXT_SHORTCUT_ID,
-            trigger: portal_trigger(&hotkeys.selected_text),
-        });
-    }
     if sequences.enabled {
         let chord = &hotkeys.double_press;
         if is_ctrl_c(chord) {
@@ -84,7 +76,7 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
                 "The double-press chord cannot be Ctrl+C, so it is not bound. Ctrl+C keeps copying; choose another chord in Settings."
                     .to_string(),
             );
-        } else if *chord != bar_chord && *chord != hotkeys.selected_text {
+        } else if *chord != bar_chord {
             plan.push(ShortcutPlan {
                 id: DOUBLE_PRESS_SHORTCUT_ID,
                 trigger: portal_trigger(chord),
@@ -99,14 +91,12 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
 pub fn event_for_shortcut(id: &str) -> Option<ShellEvent> {
     match id {
         BAR_SHORTCUT_ID => Some(ShellEvent::Hotkey),
-        SELECTED_TEXT_SHORTCUT_ID => Some(ShellEvent::SelectedTextHotkey),
         _ => None,
     }
 }
 pub fn event_for_portal_id(id: u32) -> Option<ShellEvent> {
     match id {
         BAR_PORTAL_ID => Some(ShellEvent::Hotkey),
-        SELECTED_TEXT_PORTAL_ID => Some(ShellEvent::SelectedTextHotkey),
         _ => None,
     }
 }
@@ -306,12 +296,8 @@ async fn run_portal_shortcuts(
     let descriptions = [
         (BAR_SHORTCUT_ID, "Open the Bar"),
         (
-            SELECTED_TEXT_SHORTCUT_ID,
-            "Open the Popup for the copied text",
-        ),
-        (
             DOUBLE_PRESS_SHORTCUT_ID,
-            "Open the Popup for the copied text (double press)",
+            "Run the configured Action for the copied text (double press)",
         ),
     ];
     let shortcuts: Vec<NewShortcut> = plan
@@ -501,36 +487,27 @@ mod tests {
     use super::{
         capture_from_png, event_for_portal_id, event_for_shortcut, file_path_of_uri, is_ctrl_c,
         portal_trigger, registration_notice, shortcut_plan, tray_watcher_notice,
-        unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID, SELECTED_TEXT_PORTAL_ID,
+        unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
     };
     use crate::hotkeys::{Chord, Hotkeys};
     use crate::settings::Sequences;
     use std::io::Cursor;
 
     #[test]
-    fn the_plan_binds_bar_selected_text_and_the_dedicated_chord() {
+    fn the_plan_binds_bar_and_the_dedicated_chord() {
         let (plan, refusals) = shortcut_plan(&Hotkeys::default(), &Sequences::default());
         let ids: Vec<&str> = plan.iter().map(|planned| planned.id).collect();
-        assert_eq!(ids, ["bar", "selected-text", "double-press"]);
+        assert_eq!(ids, ["bar", "double-press"]);
         assert_eq!(plan[0].trigger, "ALT+space");
-        assert_eq!(plan[1].trigger, "CTRL+ALT+w");
-        assert_eq!(plan[2].trigger, "CTRL+ALT+c");
+        assert_eq!(plan[1].trigger, "CTRL+ALT+c");
         assert!(refusals.is_empty());
         assert!(matches!(
             event_for_shortcut("bar"),
             Some(crate::ShellEvent::Hotkey)
         ));
         assert!(matches!(
-            event_for_shortcut("selected-text"),
-            Some(crate::ShellEvent::SelectedTextHotkey)
-        ));
-        assert!(matches!(
             event_for_portal_id(BAR_PORTAL_ID),
             Some(crate::ShellEvent::Hotkey)
-        ));
-        assert!(matches!(
-            event_for_portal_id(SELECTED_TEXT_PORTAL_ID),
-            Some(crate::ShellEvent::SelectedTextHotkey)
         ));
         assert!(event_for_shortcut("ctrl-c").is_none());
         assert!(event_for_shortcut("double-press").is_none());

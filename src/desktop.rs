@@ -103,7 +103,6 @@ use crate::{
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
-    selected_text: Option<u32>,
     capture: Option<u32>,
     loupe: Option<u32>,
 }
@@ -395,7 +394,6 @@ impl Desktop {
                 ShellEvent::HotkeysChanged {
                     bar: hotkeys.bar.to_string(),
                     selection_mode: hotkeys.selection_mode.to_string(),
-                    selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
                     double_press: hotkeys.double_press.to_string(),
@@ -694,7 +692,6 @@ impl ShellPlatform for Desktop {
         let mut ids = HotkeyIds {
             bar: bar.id(),
             selection_mode: None,
-            selected_text: None,
             capture: None,
             loupe: None,
         };
@@ -706,11 +703,6 @@ impl ShellPlatform for Desktop {
                 "Selection mode",
                 &hotkeys.selection_mode,
                 &mut ids.selection_mode,
-            ),
-            (
-                "Selected text",
-                &hotkeys.selected_text,
-                &mut ids.selected_text,
             ),
             ("Capture", &hotkeys.capture, &mut ids.capture),
             ("Loupe", &hotkeys.loupe, &mut ids.loupe),
@@ -889,8 +881,6 @@ impl ShellPlatform for Desktop {
             Some(ShellEvent::Hotkey)
         } else if Some(id) == ids.selection_mode {
             Some(ShellEvent::SelectionModeHotkey)
-        } else if Some(id) == ids.selected_text {
-            Some(ShellEvent::SelectedTextHotkey)
         } else if Some(id) == ids.capture {
             Some(ShellEvent::CaptureHotkey)
         } else if Some(id) == ids.loupe {
@@ -1382,8 +1372,6 @@ impl ShellPlatform for Desktop {
             .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
         self.settings
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
-        self.settings
-            .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
         self.settings
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings

@@ -1257,7 +1257,7 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -1483,7 +1483,7 @@ fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
 }
 
 #[test]
-fn starting_registers_the_bar_and_both_popup_hotkeys() {
+fn starting_registers_the_bar_and_selection_mode_hotkeys() {
     let shell = Shell::new(FakePlatform::new());
 
     let hotkeys = shell
@@ -1492,7 +1492,6 @@ fn starting_registers_the_bar_and_both_popup_hotkeys() {
         .as_ref()
         .expect("registered hotkeys");
     assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
-    assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
 }
 
 #[test]
@@ -1698,7 +1697,7 @@ fn no_result_window_appears_while_fullscreen_is_in_front() {
         FakeCredentials::default(),
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.platform_mut().fullscreen = true;
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
@@ -1708,7 +1707,7 @@ fn no_result_window_appears_while_fullscreen_is_in_front() {
     assert!(chat.calls().is_empty(), "the Action does not even run");
 
     shell.platform_mut().fullscreen = false;
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
         shell.platform().result_visible,
@@ -1752,7 +1751,7 @@ fn a_failed_listen_shows_no_notice_while_fullscreen_is_in_front() {
     let recorded = Arc::clone(&speaker.spoken);
     let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     shell.platform_mut().fullscreen = true;
     poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
@@ -1782,10 +1781,10 @@ fn the_chord_opens_no_popup_while_fullscreen_is_in_front() {
     );
     assert!(!shell.platform().sequence_fired, "the firing is consumed");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(
         !shell.platform().popup_visible,
-        "the selected-text hotkey shares the same silence"
+        "the selection layer shares the same silence"
     );
 }
 
@@ -2079,11 +2078,11 @@ fn clicking_outside_the_automatic_popup_dismisses_it() {
 }
 
 #[test]
-fn clicking_outside_the_legacy_popup_keeps_its_focus_loss_dismissal() {
+fn clicking_outside_the_selection_mode_popup_keeps_its_focus_loss_dismissal() {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = Shell::new(platform);
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(shell.platform().popup_visible);
     assert_eq!(shell.platform().popup_activate_calls, [true]);
     shell.platform_mut().popup_bounds = Some(ScreenRect {
@@ -2132,7 +2131,7 @@ fn a_press_before_the_automatic_popup_opens_does_not_dismiss_it() {
 }
 
 #[test]
-fn the_automatic_popup_never_activates_but_the_hotkey_popup_still_does() {
+fn the_automatic_popup_never_activates_but_the_selection_mode_popup_does() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
     platform.release = Some(Point { x: 300, y: 240 });
@@ -2147,11 +2146,11 @@ fn the_automatic_popup_never_activates_but_the_hotkey_popup_still_does() {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = Shell::new(platform);
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert_eq!(
         shell.platform().popup_activate_calls,
         [true],
-        "the legacy hotkey Popup keeps its focus until ticket 05"
+        "the Selection mode Popup keeps its focus"
     );
 }
 
@@ -2225,25 +2224,6 @@ fn a_drag_without_a_readable_selection_gets_no_popup() {
 }
 
 #[test]
-fn the_selected_text_hotkey_opens_the_popup_without_selection_mode() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Already selected text".to_string());
-    platform.cursor = Point { x: 50, y: 60 };
-    platform.target = Some(Target(9));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-
-    assert!(shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().popup_actions,
-        ["Listen", "Summarize", "Translate"]
-    );
-    assert_eq!(shell.platform().popup_point, Some(Point { x: 50, y: 60 }));
-    assert!(!shell.selection_mode());
-}
-
-#[test]
 fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it() {
     let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
     let mut platform = FakePlatform::new();
@@ -2257,7 +2237,7 @@ fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it
         FakeCredentials::default(),
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(
@@ -2312,7 +2292,7 @@ fn the_translate_action_uses_its_own_instruction() {
         FakeCredentials::default(),
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(2));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2335,7 +2315,7 @@ fn replace_is_offered_only_when_the_selection_is_still_held() {
         let mut shell =
             shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-        shell.handle(ShellEvent::SelectedTextHotkey);
+        open_popup_via_selection_mode(&mut shell);
         shell.handle(ShellEvent::PopupAction(1));
         poll_until(&mut shell, |platform| {
             platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2358,7 +2338,7 @@ fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2384,7 +2364,7 @@ fn a_failed_replacement_copies_the_text_and_says_so() {
     platform.insert_works = false;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2406,7 +2386,7 @@ fn escape_dismisses_the_popup() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = Shell::new(platform);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Escape);
@@ -2462,7 +2442,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Ctrl+Alt+Space".to_string(),
         selection_mode: "Ctrl+Shift+F5".to_string(),
-        selected_text: "Alt+Win+1".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
         loupe: "Ctrl+Shift+F7".to_string(),
         double_press: "Ctrl+Alt+F9".to_string(),
@@ -2471,7 +2450,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     let expected = Hotkeys {
         bar: Chord::parse("Ctrl+Alt+Space").expect("chord"),
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
-        selected_text: Chord::parse("Alt+Win+1").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
         loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
         double_press: Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -2482,7 +2460,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Alt+Space".to_string(),
         selection_mode: "Q".to_string(),
-        selected_text: "Ctrl+Alt+W".to_string(),
         capture: "Ctrl+Alt+X".to_string(),
         loupe: "Ctrl+Alt+L".to_string(),
         double_press: "Ctrl+Alt+C".to_string(),
@@ -2503,7 +2480,7 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(!shell.platform().popup_visible);
@@ -2779,8 +2756,15 @@ fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> S
     )
 }
 
+fn open_popup_via_selection_mode(shell: &mut Shell<FakePlatform>) {
+    let point = shell.platform().cursor;
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.platform_mut().release = Some(point);
+    shell.poll();
+}
+
 fn open_action_result(shell: &mut Shell<FakePlatform>) {
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3397,7 +3381,7 @@ fn an_uploaded_svg_is_accepted_and_an_invalid_file_is_rejected_with_a_message() 
     );
     let actions_path = folder.join("actions.tsv");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::NewAction);
     shell.handle(ShellEvent::ActionSvgUpload);
 
@@ -3477,7 +3461,7 @@ fn creating_an_action_from_the_popup_takes_two_steps_and_it_appears_in_the_popup
     assert!(seeded.contains("Summarize"), "{seeded}");
     assert!(seeded.contains("Translate"), "{seeded}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert_eq!(
         shell.platform().popup_actions,
         ["Listen", "Summarize", "Translate"]
@@ -3556,7 +3540,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     let text = std::fs::read_to_string(&actions_path).expect("actions file");
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3590,7 +3574,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     );
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
 
     let mut restarted_platform = FakePlatform::new();
@@ -3600,7 +3584,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
         FakeChat::new(FakeAnswer::Reply("Still edited.")),
         settings_path,
     );
-    restarted.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut restarted);
     assert_eq!(
         restarted.platform().popup_actions,
         ["Summarize", "Translate"],
@@ -3622,7 +3606,7 @@ fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
         settings_path,
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Settings);
@@ -3657,14 +3641,14 @@ fn listen_superseding_an_llm_action_closes_the_waiting_result() {
         SpeechServices { speaker },
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
         shell.platform().result_visible,
         "the LLM action shows its waiting result"
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     assert!(
         !shell.platform().result_visible,
@@ -3698,7 +3682,7 @@ fn listen_on_selected_text_speaks_it_and_never_calls_the_llm() {
         SpeechServices { speaker },
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
 
@@ -3728,7 +3712,7 @@ fn listen_on_selected_text_with_every_provider_unavailable_shows_the_notice() {
     ]));
     let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |platform| platform.result_text.is_some());
 

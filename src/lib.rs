@@ -237,8 +237,6 @@ pub enum ShellEvent {
     Hotkey,
     /// The Selection mode hotkey fired.
     SelectionModeHotkey,
-    /// The selected-text hotkey fired for text already selected in any app.
-    SelectedTextHotkey,
     /// The Capture hotkey fired: grab the screen and start Selection mode.
     CaptureHotkey,
     /// The user finished delimiting a Capture; where the Popup opens.
@@ -265,7 +263,6 @@ pub enum ShellEvent {
     HotkeysChanged {
         bar: String,
         selection_mode: String,
-        selected_text: String,
         capture: String,
         loupe: String,
         double_press: String,
@@ -652,10 +649,6 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::SelectedTextHotkey => {
-                let point = self.platform.cursor();
-                self.open_popup_at(point);
-            }
             ShellEvent::DoubleChordHotkey => self.run_direct_shortcut(),
             ShellEvent::CaptureHotkey => {
                 if self.platform.bar_visible() {
@@ -788,7 +781,6 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::HotkeysChanged {
                 bar,
                 selection_mode,
-                selected_text,
                 capture,
                 loupe,
                 double_press,
@@ -796,14 +788,12 @@ impl<P: ShellPlatform> Shell<P> {
                 let (
                     Some(bar),
                     Some(selection_mode),
-                    Some(selected_text),
                     Some(capture),
                     Some(loupe),
                     Some(double_press),
                 ) = (
                     Chord::parse(&bar),
                     Chord::parse(&selection_mode),
-                    Chord::parse(&selected_text),
                     Chord::parse(&capture),
                     Chord::parse(&loupe),
                     Chord::parse(&double_press),
@@ -815,7 +805,6 @@ impl<P: ShellPlatform> Shell<P> {
                 let hotkeys = Hotkeys {
                     bar,
                     selection_mode,
-                    selected_text,
                     capture,
                     loupe,
                     double_press,
