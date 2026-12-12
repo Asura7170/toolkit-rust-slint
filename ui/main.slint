@@ -128,9 +128,12 @@ component ActionButton inherits Rectangle {
     border-radius: 8px;
     opacity: root.enabled ? 1 : 0.4;
     background: touch.has-hover ? #2a2f3a : #232833;
+    border-width: root.enabled && focus-scope.has-focus ? 2px : 0px;
+    border-color: #4da3ff;
     forward-focus: focus-scope;
     accessible-role: button;
     accessible-label: root.label;
+    accessible-enabled: root.enabled;
 
     VerticalLayout {
         padding-top: 4px;
@@ -166,6 +169,7 @@ component ActionButton inherits Rectangle {
     focus-scope := FocusScope {
         width: 0;
         height: 0;
+        enabled: root.enabled;
 
         key-pressed(event) => {
             if root.enabled && (event.text == Key.Space || event.text == Key.Return) {
@@ -186,12 +190,12 @@ component IconTile inherits Rectangle {
     width: 56px;
     height: 56px;
     border-radius: 8px;
-    border-width: 1px;
-    border-color: #d3d7de;
+    border-width: tile-focus.has-focus ? 2px : 1px;
+    border-color: tile-focus.has-focus ? #4da3ff : #d3d7de;
     background: touch.has-hover ? #e4e7ec : #ffffff;
     forward-focus: tile-focus;
     accessible-role: button;
-    accessible-label: root.icon-key;
+    accessible-label: "icon " + root.icon-key;
 
     ActionIconView {
         icon-size: 28px;
@@ -239,6 +243,13 @@ export component Bar inherits Window {
     callback query-edited(string);
     callback row-activated(int);
 
+    // Keep the keyboard selection inside the 5-row viewport.
+    changed selected => {
+        if (root.rows.length > 0) {
+            rows-list.ensure-row-visible(root.selected, ScrollBehavior.instant);
+        }
+    }
+
     key-scope := FocusScope {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
@@ -270,6 +281,12 @@ export component Bar inherits Window {
 
                     query := TextInput {
                         text <=> root.query-text;
+                        // Explicit: the default color renders near-black on
+                        // this field with the software renderer.
+                        color: #e6e9ef;
+                        selection-background-color: #26436b;
+                        selection-foreground-color: #ffffff;
+                        accessible-label: "Search";
                         font-size: 17px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
@@ -295,7 +312,7 @@ export component Bar inherits Window {
                 }
             }
 
-            if root.rows.length > 0 : ListView {
+            rows-list := ListView {
                 height: min(root.rows.length, 5) * 44px;
 
                 for row[index] in root.rows : Rectangle {
@@ -351,6 +368,23 @@ export component Bar inherits Window {
                             }
                         }
                     }
+
+                    // Second cue besides the background: selected rows also
+                    // carry this bar. The TouchArea makes rows clickable.
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 3px;
+                        height: 44px;
+                        background: index == root.selected ? #4da3ff : transparent;
+                    }
+
+                    TouchArea {
+                        clicked => {
+                            root.selected = index;
+                            root.row-activated(index);
+                        }
+                    }
                 }
             }
         }
@@ -360,7 +394,9 @@ export component Bar inherits Window {
 export component Settings inherits Window {
     title: "Settings";
     width: 480px;
-    height: 1120px;
+    // 900px default: 1120px overflowed a 1080p work area before the
+    // ScrollView could help; the rest stays reachable by scrolling.
+    height: 900px;
     background: #f7f7f8;
 
     in-out property <string> calculator-keyword: "1";
@@ -396,6 +432,7 @@ export component Settings inherits Window {
     in-out property <[FavoriteEntry]> favorites: [];
     in-out property <string> favorite-name: "";
     in-out property <string> favorite-target: "";
+    in-out property <string> favorite-error: "";
     in-out property <[ActionEntry]> actions: [];
 
     callback keywords-edited(KeywordSet);
@@ -415,8 +452,12 @@ export component Settings inherits Window {
     callback speech-voice-selected(int);
     callback speech-voices-requested();
 
-    ScrollView {
+    scroller := ScrollView {
+        content-width: root.width;
         VerticalBox {
+            // Force the content to the viewport width so narrow windows wrap
+            // and shrink their rows instead of widening past the viewport.
+            width: scroller.visible-width;
             padding: 24px;
             spacing: 10px;
             alignment: start;
@@ -434,22 +475,33 @@ export component Settings inherits Window {
                 font-size: 15px;
             }
 
+            Text {
+                text: "Each keyword must be a single word and all six must differ; a change with spaces or duplicates is ignored.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
             VerticalLayout {
                 spacing: 6px;
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Calculator";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.calculator-keyword;
+                        accessible-label: "Calculator";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -462,21 +514,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Emoji";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.emoji-keyword;
+                        accessible-label: "Emoji";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -489,21 +546,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Color";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.color-keyword;
+                        accessible-label: "Color";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -516,21 +578,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Clipboard";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.clipboard-keyword;
+                        accessible-label: "Clipboard keyword";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -543,21 +610,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Timer";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.timer-keyword;
+                        accessible-label: "Timer keyword";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -569,22 +641,27 @@ export component Settings inherits Window {
                                 capture: root.capture-keyword,
                             });
                         }
+                    }
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Capture";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.capture-keyword;
+                        accessible-label: "Capture keyword";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.keywords-edited({
@@ -596,6 +673,7 @@ export component Settings inherits Window {
                                 capture: root.capture-keyword,
                             });
                         }
+                    }
                     }
                 }
             }
@@ -607,7 +685,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "Copies and Captures kept in memory only, never written to disk. 0 disables a list; the maximum is 200.";
+                text: "Copies and Captures kept in memory only, never written to disk. 0 disables a list; the maximum is 200. Values that are not numbers are ignored.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -619,40 +697,50 @@ export component Settings inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Clipboard entries";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.clipboard-capacity;
+                        accessible-label: "Clipboard entries";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.caps-edited(root.clipboard-capacity, root.capture-capacity);
                         }
+                    }
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Captures kept";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.capture-capacity;
+                        accessible-label: "Captures kept";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.caps-edited(root.clipboard-capacity, root.capture-capacity);
                         }
+                    }
                     }
                 }
             }
@@ -664,7 +752,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "Global chords for Selection mode and for opening the Popup on already selected text. Each needs Ctrl, Alt, Shift or Win plus a key.";
+                text: "Global chords for Selection mode and for opening the Popup on already selected text. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -676,16 +764,20 @@ export component Settings inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Bar";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.bar-hotkey;
+                        accessible-label: "Bar hotkey";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
@@ -698,21 +790,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Selection mode";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.selection-hotkey;
+                        accessible-label: "Selection mode hotkey";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
@@ -726,21 +823,26 @@ export component Settings inherits Window {
                             });
                         }
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Selected text";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.selected-text-hotkey;
+                        accessible-label: "Selected text hotkey";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
@@ -753,22 +855,27 @@ export component Settings inherits Window {
                                 double-press: root.double-press-hotkey,
                             });
                         }
+                    }
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Capture";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.capture-hotkey;
+                        accessible-label: "Capture hotkey";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
@@ -781,22 +888,27 @@ export component Settings inherits Window {
                                 double-press: root.double-press-hotkey,
                             });
                         }
+                    }
                     }
                 }
 
                 if root.linux-available : HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Double-press";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.double-press-hotkey;
+                        accessible-label: "Double-press hotkey";
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
@@ -809,6 +921,7 @@ export component Settings inherits Window {
                                 double-press: root.double-press-hotkey,
                             });
                         }
+                    }
                     }
                 }
             }
@@ -837,15 +950,17 @@ export component Settings inherits Window {
             HorizontalLayout {
                 spacing: 8px;
 
-                Text {
+                Rectangle { preferred-width: 132px; min-width: 0px;
+                                    Text { width: parent.width;
                     text: "Second copy within";
                     color: #4a4f59;
-                    font-size: 14px;
-                    width: 150px;
+                    font-size: 14px; overflow: elide;
                     vertical-alignment: center;
+                }
                 }
 
                 Slider {
+                    accessible-label: "Second copy within";
                     minimum: 200;
                     maximum: 500;
                     step: 10;
@@ -924,16 +1039,20 @@ export component Settings inherits Window {
             HorizontalLayout {
                 spacing: 8px;
 
-                Text {
+                Rectangle { preferred-width: 132px; min-width: 0px;
+                                    Text { width: parent.width;
                     text: "Toggle";
                     color: #4a4f59;
-                    font-size: 14px;
-                    width: 150px;
+                    font-size: 14px; overflow: elide;
                     vertical-alignment: center;
                 }
+                }
 
-                LineEdit {
+                Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                    LineEdit { width: parent.width;
+
                     text <=> root.loupe-hotkey;
+                    accessible-label: "Loupe hotkey";
                     horizontal-stretch: 1;
                     edited(text) => {
                         root.hotkeys-edited({
@@ -945,6 +1064,7 @@ export component Settings inherits Window {
                             double-press: root.double-press-hotkey,
                         });
                     }
+                }
                 }
             }
 
@@ -974,12 +1094,16 @@ export component Settings inherits Window {
                         font-size: 14px;
                     }
 
-                    ComboBox {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            ComboBox { width: parent.width;
+
+                        accessible-label: "Provider";
                         model: ["Microsoft SAPI", "Online (Edge)", "Local (Speech Dispatcher)"];
                         current-index <=> root.speech-provider-index;
                         selected(value) => {
                             root.speech-provider-selected(root.speech-provider-index);
                         }
+                    }
                     }
                 }
 
@@ -993,13 +1117,17 @@ export component Settings inherits Window {
                         font-size: 14px;
                     }
 
-                    ComboBox {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            ComboBox { width: parent.width;
+
+                        accessible-label: "Voice";
                         model: root.speech-voices;
                         current-index <=> root.speech-voice-index;
                         enabled: root.speech-voices.length > 0;
                         selected(value) => {
                             root.speech-voice-selected(root.speech-voice-index);
                         }
+                    }
                     }
                 }
             }
@@ -1044,36 +1172,46 @@ export component Settings inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Name";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.favorite-name;
+                        accessible-label: "Favorite name";
                         placeholder-text: "e.g. YouTube";
                         horizontal-stretch: 1;
+                    }
                     }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Target";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.favorite-target;
+                        accessible-label: "Favorite target";
                         placeholder-text: "https://example.com or C:\\path\\app.exe";
                         horizontal-stretch: 1;
+                    }
                     }
                 }
 
@@ -1082,6 +1220,14 @@ export component Settings inherits Window {
                     clicked => {
                         root.favorite-added(root.favorite-name, root.favorite-target);
                     }
+                }
+
+                Text {
+                    text: root.favorite-error;
+                    color: #b3261e;
+                    font-size: 13px;
+                    wrap: word-wrap;
+                    visible: root.favorite-error != "";
                 }
 
                 if root.favorites.length > 0 : ListView {
@@ -1105,8 +1251,9 @@ export component Settings inherits Window {
 
                             Text {
                                 text: favorite.target;
-                                color: #8b93a1;
-                                font-size: 11px;
+                                // #4a4f59 passes 4.5:1 here; the old #8b93a1 at 11px read 2.89:1.
+                                color: #4a4f59;
+                                font-size: 12px;
                                 overflow: elide;
                             }
                         }
@@ -1118,6 +1265,13 @@ export component Settings inherits Window {
                             }
                         }
                     }
+                }
+
+                Text {
+                    text: "No Favorites yet. Add a name and a target above.";
+                    color: #4a4f59;
+                    font-size: 13px;
+                    visible: root.favorites.length == 0;
                 }
             }
             Text {
@@ -1163,11 +1317,15 @@ export component Settings inherits Window {
                                 overflow: elide;
                             }
 
-                            LineEdit {
+                            Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                                            LineEdit { width: parent.width;
+
                                 text: action.instruction;
+                                accessible-label: "Instruction for " + action.name;
                                 edited(text) => {
                                     root.action-instruction-edited(index, text);
                                 }
+                            }
                             }
                         }
 
@@ -1279,55 +1437,70 @@ export component Settings inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Endpoint URL";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.llm-endpoint;
+                        accessible-label: "Endpoint URL";
                         placeholder-text: "https://api.example.com/v1";
                         horizontal-stretch: 1;
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "Model";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.llm-model;
+                        accessible-label: "Model";
                         placeholder-text: "Model name";
                         horizontal-stretch: 1;
                     }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 8px;
 
-                    Text {
+                    Rectangle { preferred-width: 132px; min-width: 0px;
+                                            Text { width: parent.width;
                         text: "API key";
                         color: #4a4f59;
-                        font-size: 14px;
-                        width: 150px;
+                        font-size: 14px; overflow: elide;
                         vertical-alignment: center;
                     }
+                    }
 
-                    LineEdit {
+                    Rectangle { min-width: 0px; horizontal-stretch: 1;
+                                            LineEdit { width: parent.width;
+
                         text <=> root.llm-api-key;
+                        accessible-label: "API key";
                         input-type: password;
                         placeholder-text: "Stored in Windows Credential Manager";
                         horizontal-stretch: 1;
+                    }
                     }
                 }
             }
@@ -1368,14 +1541,27 @@ export component Settings inherits Window {
 export component TimerAlert inherits Window {
     title: "Timer";
     width: 340px;
-    height: 160px;
+    // The desktop layer resizes this window per message (see
+    // show_timer_alert); this default also fits a 3-line message.
+    height: 184px;
     no-frame: true;
     always-on-top: true;
     background: #15171c;
+    forward-focus: key-scope;
 
     in property <string> message: "Timer finished";
 
     callback dismissed();
+
+    key-scope := FocusScope {
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                accept
+            } else {
+                reject
+            }
+        }
 
     VerticalBox {
         padding: 20px;
@@ -1389,12 +1575,13 @@ export component TimerAlert inherits Window {
             horizontal-alignment: center;
         }
 
-        Text {
+        message-text := Text {
             text: root.message;
             color: #e6e9ef;
             font-size: 20px;
             font-weight: 600;
             horizontal-alignment: center;
+            wrap: char-wrap;
         }
 
         Button {
@@ -1404,12 +1591,15 @@ export component TimerAlert inherits Window {
             }
         }
     }
+    }
 }
 
 export component Popup inherits Window {
     title: "Popup";
-    width: 24px + (root.actions.length + (root.new-action ? 1 : 0)) * 112px;
-    height: 72px;
+    // Cap the columns at 8 and wrap wider entry lists onto extra rows, so
+    // the Popup can never grow past the edge of the screen.
+    width: 8px + root.columns * 112px;
+    height: 24px + root.rows-count * 48px + (root.rows-count - 1) * 8px;
     no-frame: true;
     always-on-top: true;
     background: #15171c;
@@ -1417,6 +1607,10 @@ export component Popup inherits Window {
 
     in property <[PopupEntry]> actions;
     in property <bool> new-action: true;
+
+    property <int> entry-count: root.actions.length + (root.new-action ? 1 : 0);
+    property <int> columns: max(1, min(root.entry-count, 8));
+    property <int> rows-count: (root.entry-count + root.columns - 1) / root.columns;
 
     callback action-chosen(int);
     callback new-action-requested();
@@ -1432,27 +1626,43 @@ export component Popup inherits Window {
             }
         }
 
-        HorizontalLayout {
+        VerticalLayout {
             padding: 8px;
             spacing: 8px;
-            alignment: center;
 
-            for action[index] in root.actions : ActionButton {
-                label: action.name;
-                icon-key: action.icon-key;
-                icon-image: action.icon-image;
-                has-svg: action.has-svg;
-                enabled: action.enabled;
+            // One HorizontalLayout per row. Cells outside the row collapse
+            // to zero width: a repeating element cannot be filtered by an
+            // if-element directly, and 112px carries the old 8px spacing.
+            for r in root.rows-count : HorizontalLayout {
+                for action[index] in root.actions : Rectangle {
+                    width: Math.floor(index / root.columns) == r ? 112px : 0px;
+                    height: 48px;
 
-                clicked => {
-                    root.action-chosen(index);
+                    if (Math.floor(index / root.columns) == r) : ActionButton {
+                        width: 104px;
+                        label: action.name;
+                        icon-key: action.icon-key;
+                        icon-image: action.icon-image;
+                        has-svg: action.has-svg;
+                        enabled: action.enabled;
+
+                        clicked => {
+                            root.action-chosen(index);
+                        }
+                    }
                 }
-            }
 
-            if root.new-action : Button {
-                text: "New Action";
-                clicked => {
-                    root.new-action-requested();
+                Rectangle {
+                    width: root.new-action && Math.floor(root.actions.length / root.columns) == r ? 112px : 0px;
+                    height: 48px;
+
+                    if (root.new-action && Math.floor(root.actions.length / root.columns) == r) : Button {
+                        y: 8px;
+                        text: "New Action";
+                        clicked => {
+                            root.new-action-requested();
+                        }
+                    }
                 }
             }
         }
@@ -1561,6 +1771,7 @@ export component ActionEditor inherits Window {
                 text: "Step 2 of 2: Name the Action and write its instruction.";
                 color: #4a4f59;
                 font-size: 14px;
+                wrap: word-wrap;
             }
 
             HorizontalLayout {
@@ -1589,14 +1800,19 @@ export component ActionEditor inherits Window {
                     text: "Name";
                     color: #4a4f59;
                     font-size: 14px;
-                    width: 100px;
+                    preferred-width: 100px; min-width: 52px; overflow: elide;
                     vertical-alignment: center;
                 }
 
-                LineEdit {
+                name-field := LineEdit {
                     text <=> root.action-name;
+                    accessible-label: "Name";
                     placeholder-text: "e.g. Rewrite";
                     horizontal-stretch: 1;
+                    // Land keyboard focus in the first field when step 2 mounts.
+                    init => {
+                        self.focus();
+                    }
                 }
             }
 
@@ -1607,12 +1823,13 @@ export component ActionEditor inherits Window {
                     text: "Instruction";
                     color: #4a4f59;
                     font-size: 14px;
-                    width: 100px;
+                    preferred-width: 100px; min-width: 52px; overflow: elide;
                     vertical-alignment: center;
                 }
 
-                LineEdit {
+                instruction-field := LineEdit {
                     text <=> root.action-instruction;
+                    accessible-label: "Instruction";
                     placeholder-text: "What the LLM should do with the text";
                     horizontal-stretch: 1;
                 }
@@ -1641,7 +1858,17 @@ export component ActionEditor inherits Window {
                     text: "Create";
                     primary: true;
                     clicked => {
-                        root.saved(root.action-name, root.action-instruction);
+                        // Same messages as the Rust validation; focus the
+                        // field that needs fixing instead of failing quietly.
+                        if (root.action-name == "") {
+                            root.error-text = "Give the Action a name.";
+                            name-field.focus();
+                        } else if (root.action-instruction == "") {
+                            root.error-text = "Write an instruction for the Action.";
+                            instruction-field.focus();
+                        } else {
+                            root.saved(root.action-name, root.action-instruction);
+                        }
                     }
                 }
             }
@@ -1661,7 +1888,14 @@ export component CaptureSurface inherits Window {
     in-out property <length> start-y: 0px;
     in-out property <length> end-x: 0px;
     in-out property <length> end-y: 0px;
+    in-out property <length> cursor-x: 0px;
+    in-out property <length> cursor-y: 0px;
     in-out property <bool> selecting: false;
+
+    // Keyboard placement: arrows move the cursor (Shift = 1px), Enter sets
+    // the first corner and then completes with the second.
+    property <bool> kb-active: false;
+    property <bool> anchor-set: false;
 
     callback completed(length, length, length, length);
     callback cancelled();
@@ -1710,6 +1944,16 @@ export component CaptureSurface inherits Window {
         background: #00000099;
     }
 
+    // Dark outer edge first: the blue alone falls below 3:1 on white.
+    if root.selecting : Rectangle {
+        x: root.left - 2px;
+        y: root.top - 2px;
+        width: root.right - root.left + 4px;
+        height: root.bottom - root.top + 4px;
+        border-color: #0d1015;
+        border-width: 2px;
+    }
+
     if root.selecting : Rectangle {
         x: root.left;
         y: root.top;
@@ -1717,6 +1961,22 @@ export component CaptureSurface inherits Window {
         height: root.bottom - root.top;
         border-color: #4da3ff;
         border-width: 2px;
+    }
+
+    if root.kb-active && !root.anchor-set : Rectangle {
+        x: root.cursor-x - 1px;
+        y: root.cursor-y - 8px;
+        width: 2px;
+        height: 16px;
+        background: #4da3ff;
+    }
+
+    if root.kb-active && !root.anchor-set : Rectangle {
+        x: root.cursor-x - 8px;
+        y: root.cursor-y - 1px;
+        width: 16px;
+        height: 2px;
+        background: #4da3ff;
     }
 
     Rectangle {
@@ -1730,7 +1990,7 @@ export component CaptureSurface inherits Window {
         hint := Text {
             x: 12px;
             y: 7px;
-            text: "Drag to delimit a Capture. Escape cancels.";
+            text: "Drag to delimit a Capture, or use the arrow keys and Enter. Escape cancels.";
             color: #e6e9ef;
             font-size: 14px;
         }
@@ -1738,8 +1998,44 @@ export component CaptureSurface inherits Window {
 
     key-scope := FocusScope {
         capture-key-pressed(event) => {
-            if event.text == Key.Escape {
+            if (event.text == Key.Escape) {
                 root.cancelled();
+                accept
+            } else if (event.text == Key.LeftArrow || event.text == Key.RightArrow || event.text == Key.UpArrow || event.text == Key.DownArrow) {
+                if (!root.kb-active) {
+                    root.kb-active = true;
+                    root.cursor-x = root.width / 2;
+                    root.cursor-y = root.height / 2;
+                }
+                root.cursor-x = max(0px, min(root.cursor-x + (event.text == Key.LeftArrow ? -1 : event.text == Key.RightArrow ? 1 : 0) * (event.modifiers.shift ? 1px : 10px), root.width));
+                root.cursor-y = max(0px, min(root.cursor-y + (event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1 : 0) * (event.modifiers.shift ? 1px : 10px), root.height));
+                if (root.anchor-set) {
+                    root.end-x = root.cursor-x;
+                    root.end-y = root.cursor-y;
+                    root.selecting = true;
+                } else {
+                    root.start-x = root.cursor-x;
+                    root.start-y = root.cursor-y;
+                    root.end-x = root.cursor-x;
+                    root.end-y = root.cursor-y;
+                }
+                accept
+            } else if (event.text == Key.Return || event.text == Key.Space) {
+                if (!root.kb-active) {
+                    root.kb-active = true;
+                    root.cursor-x = root.width / 2;
+                    root.cursor-y = root.height / 2;
+                    root.start-x = root.cursor-x;
+                    root.start-y = root.cursor-y;
+                    root.end-x = root.cursor-x;
+                    root.end-y = root.cursor-y;
+                }
+                if (!root.anchor-set) {
+                    root.anchor-set = true;
+                    root.selecting = true;
+                } else {
+                    root.completed(root.start-x, root.start-y, root.end-x, root.end-y);
+                }
                 accept
             } else {
                 reject
@@ -1751,6 +2047,8 @@ export component CaptureSurface inherits Window {
         pointer-event(event) => {
             if event.button == PointerEventButton.left {
                 if event.kind == PointerEventKind.down {
+                    root.kb-active = false;
+                    root.anchor-set = false;
                     root.start-x = self.pressed-x;
                     root.start-y = self.pressed-y;
                     root.end-x = self.pressed-x;
@@ -1796,11 +2094,13 @@ export component ResultWindow inherits Window {
         ScrollView {
             vertical-stretch: 1;
 
+            // char-wrap: results are often paths/tokens without spaces,
+            // which word-wrap would clip at both edges.
             Text {
                 text: root.result-text;
                 color: #e6e8ec;
                 font-size: 14px;
-                wrap: word-wrap;
+                wrap: char-wrap;
             }
         }
 
