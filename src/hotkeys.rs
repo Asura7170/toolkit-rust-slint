@@ -47,6 +47,13 @@ impl Chord {
     }
 
     pub fn to_text(&self) -> String {
+        // Display form only; the stored key stays the uppercase token.
+        let display_key = match self.key.as_str() {
+            "SPACE" => "Space",
+            "ENTER" => "Enter",
+            "TAB" => "Tab",
+            key => key,
+        };
         let mut parts = Vec::new();
         for (set, name) in [
             (self.ctrl, "Ctrl"),
@@ -58,7 +65,7 @@ impl Chord {
                 parts.push(name);
             }
         }
-        parts.push(&self.key);
+        parts.push(display_key);
         parts.join("+")
     }
 }
@@ -79,11 +86,12 @@ fn normalize_key(token: &str) -> Option<String> {
     (1..=12).contains(&number).then_some(token)
 }
 
-/// The global hotkeys for the two Popup paths, the Capture and the
-/// standalone Loupe. The Bar hotkey stays Alt+Space until the
-/// configurable-hotkeys ticket; these live in Settings now.
+/// The global hotkeys for the Bar, the two Popup paths, the Capture
+/// and the standalone Loupe. The Bar defaults to Alt+Space.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Hotkeys {
+    /// Opens and closes the Bar.
+    pub bar: Chord,
     pub selection_mode: Chord,
     pub selected_text: Chord,
     pub capture: Chord,
@@ -96,6 +104,7 @@ pub struct Hotkeys {
 impl Default for Hotkeys {
     fn default() -> Self {
         Self {
+            bar: chord(false, true, false, false, "SPACE"),
             selection_mode: chord(true, true, false, false, "Q"),
             selected_text: chord(true, true, false, false, "W"),
             capture: chord(true, true, false, false, "X"),
@@ -161,7 +170,12 @@ mod tests {
         if win {
             parts.push("Win");
         }
-        parts.push(key);
+        parts.push(match key {
+            "SPACE" => "Space",
+            "ENTER" => "Enter",
+            "TAB" => "Tab",
+            key => key,
+        });
         parts.join("+")
     }
 
@@ -196,6 +210,7 @@ mod tests {
         assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+X");
         assert_eq!(hotkeys.loupe.to_text(), "Ctrl+Shift+L");
         assert_eq!(hotkeys.double_press.to_text(), "Ctrl+Alt+C");
+        assert_eq!(hotkeys.bar.to_text(), "Alt+Space");
         for chord in [
             &hotkeys.selection_mode,
             &hotkeys.selected_text,

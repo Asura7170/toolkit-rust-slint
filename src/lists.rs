@@ -15,13 +15,13 @@ use crate::selection::ClipboardPayload;
 pub struct ClipboardObservation {
     /// The platform clipboard sequence number; 0 means "no sequence known".
     pub sequence: u32,
-    /// The producer marked the content excluded from history/cloud copies.
+    /// The producer marked the content excluded from list/cloud copies.
     pub sensitive: bool,
     pub payload: ClipboardPayload,
 }
 
 /// One kept Clipboard copy. Images are PNG-encoded at capture time so many
-/// screenshots cannot balloon memory as raw pixels.
+/// Captures cannot balloon memory as raw pixels.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardEntry {
     Text(String),
@@ -44,7 +44,7 @@ const MAX_CAP: usize = 200;
 
 /// The two memory-only lists behind the Clipboard and Capture Bar modes.
 #[derive(Clone, Debug)]
-pub struct History {
+pub struct StoredLists {
     clipboard: VecDeque<ClipboardEntry>,
     captures: VecDeque<StoredCapture>,
     clipboard_cap: usize,
@@ -52,13 +52,13 @@ pub struct History {
     monitoring: bool,
 }
 
-impl Default for History {
+impl Default for StoredLists {
     fn default() -> Self {
         Self::new(20, 10)
     }
 }
 
-impl History {
+impl StoredLists {
     pub fn new(clipboard_cap: usize, capture_cap: usize) -> Self {
         Self {
             clipboard: VecDeque::new(),
@@ -250,8 +250,8 @@ pub fn preview(text: &str) -> String {
 
 /// The producer opt-outs: a format value of 0 excludes the content. Absent
 /// formats (None) exclude nothing.
-pub fn producer_excluded(can_include_in_history: Option<i32>, can_upload: Option<i32>) -> bool {
-    can_include_in_history == Some(0) || can_upload == Some(0)
+pub fn producer_excluded(can_include: Option<i32>, can_upload: Option<i32>) -> bool {
+    can_include == Some(0) || can_upload == Some(0)
 }
 
 /// PNG-encodes top-down RGBA; None when the buffer is not exactly w*h*4.
@@ -278,29 +278,22 @@ pub fn decode_png(png: &[u8]) -> Option<Capture> {
     })
 }
 
-/// Clipboard Bar mode (p + space) over the shared memory-only History.
-pub struct ClipboardProvider(pub Rc<RefCell<History>>);
+/// One memory-only list Bar mode (Clipboard p + space, Capture x + space)
+/// over the shared lists; the mode picks which rows are listed.
+pub struct StoredListsProvider {
+    lists: Rc<RefCell<StoredLists>>,
+    mode: Mode,
+}
 
-impl ResultProvider for ClipboardProvider {
-    fn mode(&self) -> Option<Mode> {
-        Some(Mode::Clipboard)
-    }
-
-    fn leading(&self, _query: &str) -> Option<Row> {
-        None
-    }
-
-    fn mode_rows(&self, _query: &str) -> Vec<Row> {
-        self.0.borrow().clipboard_rows()
+impl StoredListsProvider {
+    pub fn new(lists: Rc<RefCell<StoredLists>>, mode: Mode) -> Self {
+        Self { lists, mode }
     }
 }
 
-/// Capture Bar mode (x + space) over the same History.
-pub struct CaptureProvider(pub Rc<RefCell<History>>);
-
-impl ResultProvider for CaptureProvider {
+impl ResultProvider for StoredListsProvider {
     fn mode(&self) -> Option<Mode> {
-        Some(Mode::Capture)
+        Some(self.mode)
     }
 
     fn leading(&self, _query: &str) -> Option<Row> {
@@ -308,19 +301,23 @@ impl ResultProvider for CaptureProvider {
     }
 
     fn mode_rows(&self, _query: &str) -> Vec<Row> {
-        self.0.borrow().capture_rows()
+        match self.mode {
+            Mode::Clipboard => self.lists.borrow().clipboard_rows(),
+            Mode::Capture => self.lists.borrow().capture_rows(),
+            _ => Vec::new(),
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_png, encode_png, producer_excluded, History};
+    use super::{decode_png, encode_png, producer_excluded, StoredLists};
     use crate::capture::Capture;
     use crate::routing::RowAction;
     use crate::selection::ClipboardPayload;
 
-    fn text_entry(text: &str) -> crate::history::ClipboardEntry {
-        crate::history::ClipboardEntry::Text(text.to_string())
+    fn text_entry(text: &str) -> crate::lists::ClipboardEntry {
+        crate::lists::ClipboardEntry::Text(text.to_string())
     }
 
     fn solid(width: u32, height: u32, pixel: [u8; 4]) -> Capture {
@@ -333,58 +330,58 @@ mod tests {
 
     #[test]
     fn clipboard_evicts_oldest_first_at_the_cap() {
-        let mut history = History::new(2, 10);
-        history.record_clipboard(text_entry("one"));
-        history.record_clipboard(text_entry("two"));
-        history.record_clipboard(text_entry("three"));
+        let mut lists = StoredLists::new(2, 10);
+        lists.record_clipboard(text_entry("one"));
+        lists.record_clipboard(text_entry("two"));
+        lists.record_clipboard(text_entry("three"));
 
-        assert_eq!(history.clipboard_len(), 2);
-        assert_eq!(history.clipboard_at(0), Some(text_entry("three")));
-        assert_eq!(history.clipboard_at(1), Some(text_entry("two")));
+        assert_eq!(lists.clipboard_len(), 2);
+        assert_eq!(lists.clipboard_at(0), Some(text_entry("three")));
+        assert_eq!(lists.clipboard_at(1), Some(text_entry("two")));
     }
 
     #[test]
     fn a_zero_cap_disables_the_list_and_lowering_a_cap_evicts() {
-        let mut history = History::new(0, 0);
-        assert!(!history.record_clipboard(text_entry("one")));
-        assert!(!history.record_capture(&solid(1, 1, [0, 0, 0, 255])));
+        let mut lists = StoredLists::new(0, 0);
+        assert!(!lists.record_clipboard(text_entry("one")));
+        assert!(!lists.record_capture(&solid(1, 1, [0, 0, 0, 255])));
 
-        let mut history = History::new(5, 5);
+        let mut lists = StoredLists::new(5, 5);
         for index in 0..4 {
-            history.record_clipboard(text_entry(&index.to_string()));
+            lists.record_clipboard(text_entry(&index.to_string()));
         }
-        history.set_caps(2, 5);
-        assert_eq!(history.clipboard_len(), 2);
-        assert_eq!(history.clipboard_at(1), Some(text_entry("2")));
+        lists.set_caps(2, 5);
+        assert_eq!(lists.clipboard_len(), 2);
+        assert_eq!(lists.clipboard_at(1), Some(text_entry("2")));
     }
 
     #[test]
     fn recopying_again_moves_to_front_without_duplicating() {
-        let mut history = History::new(20, 10);
-        history.record_clipboard(text_entry("one"));
-        history.record_clipboard(text_entry("two"));
+        let mut lists = StoredLists::new(20, 10);
+        lists.record_clipboard(text_entry("one"));
+        lists.record_clipboard(text_entry("two"));
 
-        assert_eq!(history.touch_clipboard(1), Some(text_entry("one")));
-        assert_eq!(history.clipboard_len(), 2);
-        assert_eq!(history.clipboard_at(0), Some(text_entry("one")));
+        assert_eq!(lists.touch_clipboard(1), Some(text_entry("one")));
+        assert_eq!(lists.clipboard_len(), 2);
+        assert_eq!(lists.clipboard_at(0), Some(text_entry("one")));
 
-        history.record_clipboard(text_entry("two"));
-        assert_eq!(history.clipboard_len(), 2, "an identical copy dedupes");
-        assert_eq!(history.clipboard_at(0), Some(text_entry("two")));
+        lists.record_clipboard(text_entry("two"));
+        assert_eq!(lists.clipboard_len(), 2, "an identical copy dedupes");
+        assert_eq!(lists.clipboard_at(0), Some(text_entry("two")));
     }
 
     #[test]
     fn captures_evict_oldest_first_and_round_trip_through_png() {
-        let mut history = History::new(20, 2);
+        let mut lists = StoredLists::new(20, 2);
         let first = solid(2, 1, [255, 0, 0, 255]);
-        history.record_capture(&first);
-        history.record_capture(&solid(1, 1, [0, 255, 0, 255]));
-        history.record_capture(&solid(3, 1, [0, 0, 255, 255]));
+        lists.record_capture(&first);
+        lists.record_capture(&solid(1, 1, [0, 255, 0, 255]));
+        lists.record_capture(&solid(3, 1, [0, 0, 255, 255]));
 
-        assert_eq!(history.captures_len(), 2);
-        assert_eq!(history.capture_at(0).expect("newest").width, 3);
+        assert_eq!(lists.captures_len(), 2);
+        assert_eq!(lists.capture_at(0).expect("newest").width, 3);
         let second = solid(1, 1, [0, 255, 0, 255]);
-        assert_eq!(history.capture_at(1).expect("kept"), second);
+        assert_eq!(lists.capture_at(1).expect("kept"), second);
     }
 
     #[test]
@@ -397,19 +394,25 @@ mod tests {
 
     #[test]
     fn payloads_convert_to_entries_and_files_convert_to_nothing() {
-        let entry =
-            History::entry_from_payload(&ClipboardPayload::Text("hi".to_string())).expect("text");
+        let entry = StoredLists::entry_from_payload(&ClipboardPayload::Text("hi".to_string()))
+            .expect("text");
         assert_eq!(entry, text_entry("hi"));
-        assert_eq!(History::entry_from_payload(&ClipboardPayload::Files), None);
-        assert_eq!(History::entry_from_payload(&ClipboardPayload::Empty), None);
+        assert_eq!(
+            StoredLists::entry_from_payload(&ClipboardPayload::Files),
+            None
+        );
+        assert_eq!(
+            StoredLists::entry_from_payload(&ClipboardPayload::Empty),
+            None
+        );
 
-        let image = History::entry_from_payload(&ClipboardPayload::Image {
+        let image = StoredLists::entry_from_payload(&ClipboardPayload::Image {
             width: 1,
             height: 1,
             bytes: vec![9, 8, 7, 255],
         })
         .expect("image");
-        let crate::history::ClipboardEntry::Image { png, width, height } = image else {
+        let crate::lists::ClipboardEntry::Image { png, width, height } = image else {
             panic!("image entry");
         };
         assert_eq!((width, height), (1, 1));
@@ -418,11 +421,11 @@ mod tests {
 
     #[test]
     fn previews_take_the_first_line_and_elide_long_text() {
-        let mut history = History::new(20, 10);
-        history.record_clipboard(text_entry("first line\nsecond"));
-        history.record_clipboard(text_entry(&"x".repeat(90)));
+        let mut lists = StoredLists::new(20, 10);
+        lists.record_clipboard(text_entry("first line\nsecond"));
+        lists.record_clipboard(text_entry(&"x".repeat(90)));
 
-        let rows = history.clipboard_rows();
+        let rows = lists.clipboard_rows();
         assert_eq!(rows[1].title, "first line");
         assert_eq!(rows[1].subtitle, "Copy again");
         assert_eq!(rows[1].action, RowAction::RecopyClipboard(1));
@@ -436,10 +439,10 @@ mod tests {
 
     #[test]
     fn an_unavailable_monitor_says_so_instead_of_an_empty_list() {
-        let mut history = History::default();
-        history.set_monitoring(false);
+        let mut lists = StoredLists::default();
+        lists.set_monitoring(false);
 
-        let rows = history.clipboard_rows();
+        let rows = lists.clipboard_rows();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].title, "Clipboard monitoring is unavailable");
     }
@@ -448,5 +451,28 @@ mod tests {
     fn png_encoding_refuses_a_truncated_buffer() {
         assert_eq!(encode_png(2, 2, &[0, 0, 0, 255]), None);
         assert!(encode_png(1, 1, &[0, 0, 0, 255]).is_some());
+    }
+
+    #[test]
+    fn one_parameterised_provider_lists_clipboard_and_captures_by_mode() {
+        use crate::routing::{Mode, ResultProvider};
+        use std::rc::Rc;
+        let lists = Rc::new(std::cell::RefCell::new(super::StoredLists::new(20, 10)));
+        lists
+            .borrow_mut()
+            .record_clipboard(text_entry("copied text"));
+        lists
+            .borrow_mut()
+            .record_capture(&solid(1, 1, [1, 2, 3, 255]));
+
+        let clipboard = super::StoredListsProvider::new(lists.clone(), Mode::Clipboard);
+        assert_eq!(clipboard.mode(), Some(Mode::Clipboard));
+        assert_eq!(clipboard.leading("x"), None);
+        assert_eq!(clipboard.mode_rows("").len(), 1);
+        assert_eq!(clipboard.mode_rows("")[0].title, "copied text");
+
+        let captures = super::StoredListsProvider::new(lists, Mode::Capture);
+        assert_eq!(captures.mode(), Some(Mode::Capture));
+        assert_eq!(captures.mode_rows("")[0].title, "Capture 1x1");
     }
 }
