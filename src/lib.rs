@@ -1391,7 +1391,12 @@ impl<P: ShellPlatform> Shell<P> {
     /// master toggle is on. The platform query is read-only and runs only
     /// on a release — never mid-drag and never on a timer.
     fn poll_auto_popup(&mut self) {
-        if self.selection_mode || self.color_picker {
+        if self.selection_mode {
+            return;
+        }
+        if self.color_picker {
+            // The picker's own click must not replay as a selection later.
+            self.platform.take_selection_release();
             return;
         }
         if !self.settings.auto_popup_enabled {

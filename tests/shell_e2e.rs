@@ -1576,6 +1576,33 @@ fn the_master_toggle_defaults_on_and_suppresses_the_automatic_popup() {
 }
 
 #[test]
+fn automatic_popup_stays_silent_while_the_color_picker_runs() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+    assert!(shell.platform().picker, "the color picker is armed");
+
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "no Popup over the picker");
+
+    shell.platform_mut().click = Some(Point { x: 700, y: 420 });
+    shell.poll();
+    assert!(!shell.platform().picker, "the click ends the picker");
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "the picker click never replays as a selection"
+    );
+}
+
+#[test]
 fn a_password_selection_yields_nothing_and_no_popup() {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Password;
