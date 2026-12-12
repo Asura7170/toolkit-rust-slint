@@ -23,6 +23,16 @@ below was inferred from unit tests dressed up as hardware proof.
 | 12 | Windows MSI extraction installs the right files | **Done** | `msiexec /a` (exit 0) into a temp folder: `LocalAppData\Programs\Toolkit\toolkit.exe` at 85,192,192 bytes, matching the release exe; no DLLs extracted. Temp folder deleted afterwards; no registered install was performed on this machine. |
 | 13 | Clean-account MSI install/uninstall; AppImage runs on Ubuntu/Fedora/Arch | **Not run** | Row 12 proves file layout only. A clean-account install cycle and a real AppImage run need machines this ticket does not have. |
 
+**Linux Clipboard (rows 9–10 correction).** Row 10's live listener result
+is Windows-only. On Linux nothing monitors the Clipboard: KDE's
+data-control protocol and X11 selection monitoring are not implemented,
+and ashpd's Clipboard portal needs a RemoteDesktop/InputCapture session
+this app does not hold, so monitoring reports unavailable on every Linux
+desktop (GNOME, KDE and others alike) and the Bar shows the unavailable
+notice instead of a Clipboard list. The copy-first Popup read on Linux is
+a one-off Clipboard read, not monitoring. Rows 9–10 must not be read as
+claiming Linux Clipboard support.
+
 ## Speech rerun details (rows 4–5)
 
 `cargo nextest run --run-ignored only` over the three live speech tests
