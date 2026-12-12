@@ -19,6 +19,7 @@ export struct KeywordSet {
 }
 
 export struct HotkeySet {
+    bar: string,
     selection-mode: string,
     selected-text: string,
     capture: string,
@@ -370,6 +371,7 @@ export component Settings inherits Window {
     in-out property <string> capture-keyword: "x";
     in-out property <string> clipboard-capacity: "20";
     in-out property <string> capture-capacity: "10";
+    in-out property <string> bar-hotkey: "Alt+Space";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
     in-out property <string> capture-hotkey: "Ctrl+Alt+X";
@@ -675,6 +677,33 @@ export component Settings inherits Window {
                     spacing: 8px;
 
                     Text {
+                        text: "Bar";
+                        color: #4a4f59;
+                        font-size: 14px;
+                        width: 150px;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.bar-hotkey;
+                        horizontal-stretch: 1;
+                        edited(text) => {
+                            root.hotkeys-edited({
+                                bar: root.bar-hotkey,
+                                selection-mode: root.selection-hotkey,
+                                selected-text: root.selected-text-hotkey,
+                                capture: root.capture-hotkey,
+                                loupe: root.loupe-hotkey,
+                                double-press: root.double-press-hotkey,
+                            });
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
                         text: "Selection mode";
                         color: #4a4f59;
                         font-size: 14px;
@@ -687,7 +716,9 @@ export component Settings inherits Window {
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
-                                selection-mode: root.selection-hotkey,
+                                bar: root.bar-hotkey,
+                                bar: root.bar-hotkey,
+                            selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
@@ -713,7 +744,9 @@ export component Settings inherits Window {
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
-                                selection-mode: root.selection-hotkey,
+                                bar: root.bar-hotkey,
+                                bar: root.bar-hotkey,
+                            selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
@@ -739,7 +772,9 @@ export component Settings inherits Window {
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
-                                selection-mode: root.selection-hotkey,
+                                bar: root.bar-hotkey,
+                                bar: root.bar-hotkey,
+                            selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
@@ -765,7 +800,9 @@ export component Settings inherits Window {
                         horizontal-stretch: 1;
                         edited(text) => {
                             root.hotkeys-edited({
-                                selection-mode: root.selection-hotkey,
+                                bar: root.bar-hotkey,
+                                bar: root.bar-hotkey,
+                            selection-mode: root.selection-hotkey,
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
@@ -900,6 +937,7 @@ export component Settings inherits Window {
                     horizontal-stretch: 1;
                     edited(text) => {
                         root.hotkeys-edited({
+                            bar: root.bar-hotkey,
                             selection-mode: root.selection-hotkey,
                             selected-text: root.selected-text-hotkey,
                             capture: root.capture-hotkey,
@@ -937,7 +975,7 @@ export component Settings inherits Window {
                     }
 
                     ComboBox {
-                        model: ["Microsoft SAPI", "Online (Edge)"];
+                        model: ["Microsoft SAPI", "Online (Edge)", "Local (Speech Dispatcher)"];
                         current-index <=> root.speech-provider-index;
                         selected(value) => {
                             root.speech-provider-selected(root.speech-provider-index);
@@ -1611,14 +1649,14 @@ export component ActionEditor inherits Window {
     }
 }
 
-export component CaptureOverlay inherits Window {
+export component CaptureSurface inherits Window {
     title: "Capture";
     no-frame: true;
     always-on-top: true;
     background: #000000;
     forward-focus: key-scope;
 
-    in property <image> screenshot;
+    in property <image> image;
     in-out property <length> start-x: 0px;
     in-out property <length> start-y: 0px;
     in-out property <length> end-x: 0px;
@@ -1634,7 +1672,7 @@ export component CaptureOverlay inherits Window {
     property <length> bottom: root.start-y > root.end-y ? root.start-y : root.end-y;
 
     Image {
-        source: root.screenshot;
+        source: root.image;
         width: parent.width;
         height: parent.height;
         image-fit: fill;

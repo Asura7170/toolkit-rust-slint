@@ -7,13 +7,13 @@ pub mod colors;
 pub mod desktop;
 pub mod double_chord;
 pub mod emoji;
-pub mod history;
 pub mod hotkeys;
 pub mod library;
 pub mod linux_autostart;
 pub mod linux_instance;
 pub mod linux_portal;
 pub mod linux_programs;
+pub mod lists;
 pub mod llm;
 pub mod loupe;
 pub mod ocr;
@@ -151,8 +151,8 @@ pub trait ShellPlatform: SelectionProbe {
     /// The next Clipboard change since the last poll, if any. The Windows
     /// adapter drains its listener flag here; 25 ms polling on the Slint
     /// event loop keeps one consumer and coalesces bursts to the latest
-    /// content, which is all a history list needs.
-    fn clipboard_change(&mut self) -> Option<history::ClipboardObservation> {
+    /// content, which is all a list needs.
+    fn clipboard_change(&mut self) -> Option<lists::ClipboardObservation> {
         None
     }
     /// The current platform clipboard sequence number, 0 when unknown.
@@ -249,6 +249,7 @@ pub enum ShellEvent {
     KeywordsChanged(Keywords),
     /// The global hotkeys were edited in Settings.
     HotkeysChanged {
+        bar: String,
         selection_mode: String,
         selected_text: String,
         capture: String,
@@ -260,7 +261,7 @@ pub enum ShellEvent {
     /// The Popup sequence was enabled, disabled or retimed in Settings.
     SequencesChanged { enabled: bool, window_ms: i32 },
     /// The Clipboard/Capture caps were edited in Settings (raw text fields).
-    HistoryCapsChanged { clipboard: String, capture: String },
+    ListsCapsChanged { clipboard: String, capture: String },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
     /// A Favorite was removed in Settings.
@@ -389,7 +390,7 @@ pub struct Shell<P: ShellPlatform> {
     pending_capture_ocr: Option<PendingCaptureOcr>,
     capture_text: Option<(Capture, String)>,
     pending_download: Option<(OcrModel, Receiver<Result<(), String>>)>,
-    history: Rc<RefCell<history::History>>,
+    lists: Rc<RefCell<lists::StoredLists>>,
     suppress_clipboard_through: u32,
     last_clipboard_sequence: u32,
 }
@@ -485,15 +486,15 @@ impl<P: ShellPlatform> Shell<P> {
             .map(|path| Favorites::load(&favorites_path(path)))
             .unwrap_or_default();
         let library = Rc::new(RefCell::new(Library::new(favorites)));
-        let history = Rc::new(RefCell::new(history::History::new(
+        let lists = Rc::new(RefCell::new(lists::StoredLists::new(
             usize::from(settings.clipboard_cap),
             usize::from(settings.capture_cap),
         )));
-        history
+        lists
             .borrow_mut()
             .set_monitoring(platform.clipboard_monitoring());
         let router =
-            Router::with_library(settings.keywords.clone(), library.clone(), history.clone());
+            Router::with_library(settings.keywords.clone(), library.clone(), lists.clone());
         let actions = settings_path
             .as_deref()
             .map(|path| actions::load_or_seed(&actions_path(path)))
@@ -536,7 +537,7 @@ impl<P: ShellPlatform> Shell<P> {
             pending_capture_ocr: None,
             capture_text: None,
             pending_download: None,
-            history,
+            lists,
             suppress_clipboard_through: 0,
             last_clipboard_sequence: 0,
         }
@@ -602,7 +603,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
             }
             ShellEvent::CaptureDelimited { capture, at } => {
-                self.history.borrow_mut().record_capture(&capture);
+                self.lists.borrow_mut().record_capture(&capture);
                 self.pending = None;
                 if self
                     .capture_text
@@ -672,7 +673,13 @@ impl<P: ShellPlatform> Shell<P> {
                             self.platform.clear_query();
                         }
                         RowAction::Insert(text) => {
-                            if !self.platform.insert_text(text) {
+                            if self.platform.insert_text(text) {
+                                // Long inserts paste through the Clipboard;
+                                // suppress our own writes so neither the
+                                // inserted text nor the restored prior text
+                                // enters the Clipboard list.
+                                self.suppress_own_clipboard_write();
+                            } else {
                                 self.platform.copy_text(text);
                             }
                         }
@@ -700,6 +707,7 @@ impl<P: ShellPlatform> Shell<P> {
                 self.save_settings();
             }
             ShellEvent::HotkeysChanged {
+                bar,
                 selection_mode,
                 selected_text,
                 capture,
@@ -707,12 +715,14 @@ impl<P: ShellPlatform> Shell<P> {
                 double_press,
             } => {
                 let (
+                    Some(bar),
                     Some(selection_mode),
                     Some(selected_text),
                     Some(capture),
                     Some(loupe),
                     Some(double_press),
                 ) = (
+                    Chord::parse(&bar),
                     Chord::parse(&selection_mode),
                     Chord::parse(&selected_text),
                     Chord::parse(&capture),
@@ -724,6 +734,7 @@ impl<P: ShellPlatform> Shell<P> {
                     return;
                 };
                 let hotkeys = Hotkeys {
+                    bar,
                     selection_mode,
                     selected_text,
                     capture,
@@ -772,17 +783,17 @@ impl<P: ShellPlatform> Shell<P> {
                     )));
                 }
             },
-            ShellEvent::HistoryCapsChanged { clipboard, capture } => {
+            ShellEvent::ListsCapsChanged { clipboard, capture } => {
                 self.settings.clipboard_cap =
                     settings::Settings::cap_from(&clipboard, self.settings.clipboard_cap);
                 self.settings.capture_cap =
                     settings::Settings::cap_from(&capture, self.settings.capture_cap);
-                self.history.borrow_mut().set_caps(
+                self.lists.borrow_mut().set_caps(
                     usize::from(self.settings.clipboard_cap),
                     usize::from(self.settings.capture_cap),
                 );
                 self.save_settings();
-                if self.platform.bar_visible() && self.query_in_history_mode() {
+                if self.platform.bar_visible() && self.query_in_lists_mode() {
                     self.display_current();
                 }
             }
@@ -1020,11 +1031,11 @@ impl<P: ShellPlatform> Shell<P> {
     /// ours, so its sequence is suppressed; the entry moves to the front
     /// instead of duplicating. The Bar stays open like other Copy rows.
     fn recopy_clipboard(&mut self, index: usize) {
-        let entry = self.history.borrow_mut().touch_clipboard(index);
+        let entry = self.lists.borrow_mut().touch_clipboard(index);
         match entry {
-            Some(history::ClipboardEntry::Text(text)) => self.platform.copy_text(&text),
-            Some(history::ClipboardEntry::Image { png, .. }) => {
-                if let Some(capture) = history::decode_png(&png) {
+            Some(lists::ClipboardEntry::Text(text)) => self.platform.copy_text(&text),
+            Some(lists::ClipboardEntry::Image { png, .. }) => {
+                if let Some(capture) = lists::decode_png(&png) {
                     self.platform.copy_image(&capture);
                 }
             }
@@ -1036,7 +1047,7 @@ impl<P: ShellPlatform> Shell<P> {
     /// Reopens a stored Capture's Popup. The Bar hides and the Popup flow
     /// takes over exactly like a fresh Capture; it never dead-ends.
     fn reopen_capture(&mut self, index: usize) {
-        let Some(capture) = self.history.borrow().capture_at(index) else {
+        let Some(capture) = self.lists.borrow().capture_at(index) else {
             return;
         };
         self.platform.hide_bar();
@@ -1057,7 +1068,7 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
-    fn query_in_history_mode(&self) -> bool {
+    fn query_in_lists_mode(&self) -> bool {
         matches!(
             self.router.route(&self.query).mode,
             Some(routing::Mode::Clipboard | routing::Mode::Capture)
@@ -1297,11 +1308,11 @@ impl<P: ShellPlatform> Shell<P> {
             {
                 continue;
             }
-            if let Some(entry) = history::History::entry_from_payload(&observation.payload) {
-                changed |= self.history.borrow_mut().record_clipboard(entry);
+            if let Some(entry) = lists::StoredLists::entry_from_payload(&observation.payload) {
+                changed |= self.lists.borrow_mut().record_clipboard(entry);
             }
         }
-        if changed && self.platform.bar_visible() && self.query_in_history_mode() {
+        if changed && self.platform.bar_visible() && self.query_in_lists_mode() {
             self.display_current();
         }
     }
@@ -1320,7 +1331,7 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         };
         // A changed sequence means the simulated copy and its restore wrote
-        // to the Clipboard: never let either write enter the history.
+        // to the Clipboard: never let either write enter the lists.
         if self.platform.clipboard_sequence() != sequence_before {
             self.suppress_own_clipboard_write();
         }
@@ -1655,6 +1666,9 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_popup();
         self.platform.hide_result();
         if self.platform.insert_into(target, &answer) {
+            // Long replacements paste through the Clipboard; suppress our
+            // own writes like the simulated-copy cycle above.
+            self.suppress_own_clipboard_write();
             self.result = None;
             self.pending = None;
         } else {

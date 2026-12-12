@@ -1,7 +1,7 @@
 //! Windows Clipboard monitoring: a message-only window on its own thread,
 //! registered with `AddClipboardFormatListener`. `WM_CLIPBOARDUPDATE` only
 //! sets a flag; the Shell's 25 ms poll drains it and reads the then-current
-//! payload, which coalesces bursts to the latest copy — all a history list
+//! payload, which coalesces bursts to the latest copy — all a list
 //! needs, and one consumer on the Slint event loop.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     TranslateMessage, HWND_MESSAGE, MSG, WM_CLIPBOARDUPDATE, WNDCLASSW,
 };
 
-use crate::history::{producer_excluded, ClipboardObservation};
+use crate::lists::{producer_excluded, ClipboardObservation};
 use crate::selection::ClipboardPayload;
 
 static PENDING: AtomicBool = AtomicBool::new(false);

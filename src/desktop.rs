@@ -61,6 +61,7 @@ use windows_sys::Win32::Foundation::{HWND, POINT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    VK_CONTROL, VK_V,
 };
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -91,7 +92,7 @@ use crate::win_double_chord::SequenceHook;
 #[cfg(windows)]
 use crate::win_selection::WindowsSelection;
 use crate::{
-    ActionEditor, ActionEntry, Bar, CaptureOverlay, FavoriteEntry, Loupe, Popup, PopupEntry,
+    ActionEditor, ActionEntry, Bar, CaptureSurface, FavoriteEntry, Loupe, Popup, PopupEntry,
     PopupItem, ResultRow, ResultWindow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert,
     Tray, WorkArea,
 };
@@ -111,7 +112,7 @@ struct ScreenCapture {
     capture: Capture,
 }
 
-/// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
+/// Slint-backed platform: the Bar, Settings and tray windows plus the Bar hotkey.
 pub struct Desktop {
     bar: Bar,
     popup: Popup,
@@ -121,7 +122,7 @@ pub struct Desktop {
     settings: Settings,
     tray: Tray,
     alert: TimerAlert,
-    overlay: CaptureOverlay,
+    capture_surface: CaptureSurface,
     screen: Option<ScreenCapture>,
     #[cfg(windows)]
     selection: WindowsSelection,
@@ -170,7 +171,7 @@ impl Desktop {
             eprintln!("could not show the tray icon: {error}");
         }
         let alert = TimerAlert::new()?;
-        let overlay = CaptureOverlay::new()?;
+        let capture_surface = CaptureSurface::new()?;
         let alert_weak = alert.as_weak();
         alert.on_dismissed(move || {
             if let Some(alert) = alert_weak.upgrade() {
@@ -190,7 +191,7 @@ impl Desktop {
             settings,
             tray,
             alert,
-            overlay,
+            capture_surface,
             screen: None,
             #[cfg(windows)]
             selection: WindowsSelection::new(),
@@ -359,7 +360,7 @@ impl Desktop {
         self.settings.on_caps_edited(move |clipboard, capture| {
             dispatch(
                 &weak,
-                ShellEvent::HistoryCapsChanged {
+                ShellEvent::ListsCapsChanged {
                     clipboard: clipboard.to_string(),
                     capture: capture.to_string(),
                 },
@@ -382,6 +383,7 @@ impl Desktop {
             dispatch(
                 &weak,
                 ShellEvent::HotkeysChanged {
+                    bar: hotkeys.bar.to_string(),
                     selection_mode: hotkeys.selection_mode.to_string(),
                     selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
@@ -498,7 +500,7 @@ impl Desktop {
         });
 
         let weak = shell.clone();
-        self.overlay.on_completed(move |x1, y1, x2, y2| {
+        self.capture_surface.on_completed(move |x1, y1, x2, y2| {
             let Some(shell) = weak.upgrade() else {
                 return;
             };
@@ -514,14 +516,14 @@ impl Desktop {
         });
 
         let weak = shell.clone();
-        self.overlay.on_cancelled(move || {
+        self.capture_surface.on_cancelled(move || {
             if let Some(shell) = weak.upgrade() {
                 shell.borrow_mut().platform_mut().hide_capture();
             }
         });
 
         let weak = shell.clone();
-        self.overlay
+        self.capture_surface
             .window()
             .on_winit_window_event(move |_, event| {
                 if let winit::event::WindowEvent::Focused(false) = event {
@@ -543,7 +545,7 @@ impl Desktop {
     /// answers where the Popup should open, in screen coordinates.
     fn finish_capture(&mut self, start: (f32, f32), end: (f32, f32)) -> Option<(Capture, Point)> {
         let screen = self.screen.take()?;
-        let scale = self.overlay.window().scale_factor();
+        let scale = self.capture_surface.window().scale_factor();
         let physical = |logical: f32| (logical * scale).round() as i32;
         let Some(rect) = capture::clamp_rect(
             screen.capture.width,
@@ -568,8 +570,8 @@ impl Desktop {
 
     fn hide_capture(&mut self) {
         self.screen = None;
-        if let Err(error) = self.overlay.hide() {
-            eprintln!("could not hide the Capture overlay: {error}");
+        if let Err(error) = self.capture_surface.hide() {
+            eprintln!("could not hide the Capture surface: {error}");
         }
     }
 
@@ -669,10 +671,11 @@ impl ShellPlatform for Desktop {
 
         let manager =
             GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-        let bar = HotKey::new(Some(Modifiers::ALT), Code::Space);
+        let bar = chord_hotkey(&hotkeys.bar)
+            .ok_or_else(|| format!("Bar {} is not a supported key", hotkeys.bar.to_text()))?;
         manager
             .register(bar)
-            .map_err(|error| format!("Alt+Space: {error}"))?;
+            .map_err(|error| format!("Bar {}: {error}", hotkeys.bar.to_text()))?;
         let mut ids = HotkeyIds {
             bar: bar.id(),
             selection_mode: None,
@@ -772,7 +775,7 @@ impl ShellPlatform for Desktop {
     #[cfg(target_os = "linux")]
     fn begin_capture(&mut self) -> bool {
         // The desktop's own area selection; the Capture arrives as an event.
-        crate::linux_portal::spawn_screenshot(self.portal_sender.clone())
+        crate::linux_portal::spawn_capture_request(self.portal_sender.clone())
     }
 
     #[cfg(target_os = "linux")]
@@ -802,8 +805,8 @@ impl ShellPlatform for Desktop {
 
     #[cfg(target_os = "linux")]
     fn pick_svg_file(&mut self) -> Option<PathBuf> {
-        self.show_action_editor_error(&crate::linux_portal::unavailable_notice("the file picker"));
-        None
+        // The desktop's own chooser; the shell validates the SVG after.
+        crate::linux_portal::pick_svg_file_blocking()
     }
 
     #[cfg(target_os = "linux")]
@@ -1116,34 +1119,34 @@ impl ShellPlatform for Desktop {
             capture.height,
         );
         let image = slint::Image::from_rgba8(buffer);
-        self.overlay.set_screenshot(image);
-        self.overlay.set_selecting(false);
-        self.overlay.set_start_x(0.0);
-        self.overlay.set_start_y(0.0);
-        self.overlay.set_end_x(0.0);
-        self.overlay.set_end_y(0.0);
+        self.capture_surface.set_image(image);
+        self.capture_surface.set_selecting(false);
+        self.capture_surface.set_start_x(0.0);
+        self.capture_surface.set_start_y(0.0);
+        self.capture_surface.set_end_x(0.0);
+        self.capture_surface.set_end_y(0.0);
         let width = capture.width;
         let height = capture.height;
         self.screen = Some(ScreenCapture { origin, capture });
-        if let Err(error) = self.overlay.show() {
-            eprintln!("could not show the Capture overlay: {error}");
+        if let Err(error) = self.capture_surface.show() {
+            eprintln!("could not show the Capture surface: {error}");
             self.screen = None;
             return false;
         }
-        self.overlay
+        self.capture_surface
             .window()
             .set_position(PhysicalPosition::new(origin.x, origin.y));
-        self.overlay
+        self.capture_surface
             .window()
             .set_size(PhysicalSize::new(width, height));
-        self.overlay
+        self.capture_surface
             .window()
             .with_winit_window(|window| window.focus_window());
         true
     }
 
     #[cfg(windows)]
-    fn clipboard_change(&mut self) -> Option<crate::history::ClipboardObservation> {
+    fn clipboard_change(&mut self) -> Option<crate::lists::ClipboardObservation> {
         if !self.clipboard_listener.take_pending() {
             return None;
         }
@@ -1267,7 +1270,33 @@ impl ShellPlatform for Desktop {
         if unsafe { GetForegroundWindow() } != target {
             return false;
         }
-        send_unicode(text)
+        if insert_via_paste(text) {
+            // Long text: write it to the Clipboard, paste with Ctrl+V,
+            // then put the prior Clipboard text back (best effort; only
+            // text is restored). Our own writes are kept out of the
+            // Clipboard list by sequence suppression in the shell.
+            let prior = <Self as SelectionProbe>::clipboard_payload(self);
+            let before = self.clipboard_listener.sequence();
+            self.copy_text(text);
+            for _ in 0..10 {
+                if self.clipboard_listener.sequence() != before {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if !send_paste() {
+                return false;
+            }
+            // Give the target a moment to read the paste before the prior
+            // Clipboard text goes back.
+            std::thread::sleep(Duration::from_millis(50));
+            if let ClipboardPayload::Text(prior_text) = prior {
+                self.copy_text(&prior_text);
+            }
+            true
+        } else {
+            send_unicode(text)
+        }
     }
 
     fn show_timer_alert(&mut self, message: &str) {
@@ -1297,6 +1326,8 @@ impl ShellPlatform for Desktop {
             .set_timer_keyword(keywords.timer.as_str().into());
         self.settings
             .set_capture_keyword(keywords.capture.as_str().into());
+        self.settings
+            .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
         self.settings
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings
@@ -1596,6 +1627,53 @@ fn unicode_inputs(text: &str) -> Vec<INPUT> {
             })
         })
         .collect()
+}
+
+/// Insertion pastes instead of typing Unicode past this many characters:
+/// per-code-unit SendInput gets slow and fragile on long text, while a
+/// paste is one clipboard write plus Ctrl+V.
+#[cfg(windows)]
+pub(crate) const INSERT_PASTE_MIN_CHARS: usize = 120;
+
+#[cfg(windows)]
+pub(crate) fn insert_via_paste(text: &str) -> bool {
+    text.chars().count() > INSERT_PASTE_MIN_CHARS
+}
+
+#[cfg(windows)]
+pub(crate) fn send_paste() -> bool {
+    // Ctrl down, V down, V up, Ctrl up.
+    let order = [
+        (VK_CONTROL, false),
+        (VK_V, false),
+        (VK_V, true),
+        (VK_CONTROL, true),
+    ];
+    let inputs: Vec<INPUT> = order
+        .into_iter()
+        .map(|(virtual_key, up)| {
+            let mut input: INPUT = unsafe { std::mem::zeroed() };
+            input.r#type = INPUT_KEYBOARD;
+            input.Anonymous = INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: virtual_key,
+                    wScan: 0,
+                    dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            };
+            input
+        })
+        .collect();
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent == inputs.len() as u32
 }
 
 #[cfg(windows)]
@@ -2253,6 +2331,23 @@ mod tests {
         let image = super::shell_icon(&IconSource::File(path)).expect("a shell icon");
 
         assert!(image.size().width > 0 && image.size().height > 0);
+    }
+
+    #[test]
+    fn long_text_is_inserted_by_paste_and_short_text_by_unicode() {
+        assert!(!super::insert_via_paste("hello"));
+        assert!(
+            !super::insert_via_paste(&"x".repeat(120)),
+            "at the threshold"
+        );
+        assert!(
+            super::insert_via_paste(&"x".repeat(121)),
+            "past the threshold"
+        );
+        assert!(
+            super::insert_via_paste(&"\u{1f600}".repeat(121)),
+            "the threshold counts characters, not bytes"
+        );
     }
 
     #[test]

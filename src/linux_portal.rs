@@ -62,11 +62,11 @@ pub struct ShortcutPlan {
 }
 
 /// The shortcuts to bind for the configured chords, plus one refusal
-/// notice per chord that cannot be bound. The Bar (Alt+Space) always
-/// binds; the dedicated double-press chord binds only while the Popup
+/// notice per chord that cannot be bound. The configured Bar chord
+/// always binds; the dedicated double-press chord binds only while the Popup
 /// sequence is enabled, is never Ctrl+C, and never duplicates another.
 pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutPlan>, Vec<String>) {
-    let bar_chord = Chord::parse("Alt+Space").expect("Alt+Space parses");
+    let bar_chord = hotkeys.bar.clone();
     let mut plan = vec![ShortcutPlan {
         id: BAR_SHORTCUT_ID,
         trigger: portal_trigger(&bar_chord),
@@ -201,6 +201,11 @@ pub fn capture_from_png(bytes: &[u8]) -> Option<Capture> {
 /// Reads and decodes the Capture image file the Screenshot portal returns.
 pub fn capture_from_file(path: &Path) -> Option<Capture> {
     capture_from_png(&std::fs::read(path).ok()?)
+}
+
+/// The path of the first picked file URI, if any.
+pub fn svg_path_from_uris(uris: &[&str]) -> Option<std::path::PathBuf> {
+    uris.first().and_then(|uri| file_path_of_uri(uri))
 }
 
 /// The local path of a file:// portal URI, percent-decoded.
@@ -383,7 +388,7 @@ async fn run_portal_shortcuts(
 /// Asks the Screenshot portal to let the user delimit a Capture on a
 /// background thread; the Capture (or a notice) arrives as a shell event.
 #[cfg(target_os = "linux")]
-pub fn spawn_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
+pub fn spawn_capture_request(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
     spawn_portal_thread(move || {
         let Ok(runtime) = tokio::runtime::Runtime::new() else {
             let _ = events.send(ShellEvent::Notice(format!(
@@ -392,12 +397,12 @@ pub fn spawn_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
             )));
             return;
         };
-        runtime.block_on(run_screenshot(events));
+        runtime.block_on(run_capture_request(events));
     })
 }
 
 #[cfg(target_os = "linux")]
-async fn run_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) {
+async fn run_capture_request(events: std::sync::mpsc::Sender<ShellEvent>) {
     use ashpd::desktop::screenshot::Screenshot;
 
     let describe = |error: ashpd::Error| error.to_string();
@@ -422,6 +427,45 @@ async fn run_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) {
         Err(detail) => ShellEvent::Notice(format!("{} ({detail})", unavailable_notice("Capture"))),
     };
     let _ = events.send(event);
+}
+
+/// Asks the FileChooser portal for one SVG file, on a background
+/// thread like the Capture request, and waits for the user's choice:
+/// the Windows picker blocks the same way while its dialog is open.
+#[cfg(target_os = "linux")]
+pub fn pick_svg_file_blocking() -> Option<std::path::PathBuf> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = spawn_portal_thread(move || {
+        let picked = (|| {
+            let runtime = tokio::runtime::Runtime::new().ok()?;
+            runtime.block_on(run_pick_svg())
+        })();
+        let _ = sender.send(picked);
+    });
+    if !started {
+        return None;
+    }
+    receiver.recv().ok().flatten()
+}
+
+#[cfg(target_os = "linux")]
+async fn run_pick_svg() -> Option<std::path::PathBuf> {
+    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+
+    let picked = SelectedFiles::open_file()
+        .title("Choose an SVG icon")
+        .filter(
+            FileFilter::new("SVG images")
+                .mimetype("image/svg+xml")
+                .glob("*.svg"),
+        )
+        .send()
+        .await
+        .ok()?
+        .response()
+        .ok()?;
+    let uris: Vec<&str> = picked.uris().iter().map(|uri| uri.as_str()).collect();
+    svg_path_from_uris(&uris)
 }
 
 /// Whether a StatusNotifierWatcher owns the session bus. Goes through
@@ -500,6 +544,17 @@ mod tests {
         assert!(event_for_shortcut("ctrl-c").is_none());
         assert!(event_for_shortcut("double-press").is_none());
         assert!(event_for_portal_id(99).is_none());
+    }
+
+    #[test]
+    fn the_plan_binds_the_configured_bar_chord() {
+        let hotkeys = Hotkeys {
+            bar: Chord::parse("Ctrl+Alt+B").expect("chord"),
+            ..Hotkeys::default()
+        };
+        let (plan, _) = shortcut_plan(&hotkeys, &Sequences::default());
+        assert_eq!(plan[0].id, "bar");
+        assert_eq!(plan[0].trigger, "CTRL+ALT+b");
     }
 
     #[test]
@@ -592,6 +647,17 @@ mod tests {
         assert_eq!((capture.width, capture.height), (2, 1));
         assert_eq!(capture.rgba, vec![255, 0, 0, 255, 255, 0, 0, 255]);
         assert_eq!(capture_from_png(b"not an image"), None);
+    }
+
+    #[test]
+    fn the_picked_svg_is_the_first_file_uri_or_nothing() {
+        use super::svg_path_from_uris;
+        assert_eq!(
+            svg_path_from_uris(&["file:///tmp/icon.svg", "file:///tmp/other.svg"]),
+            Some(std::path::PathBuf::from("/tmp/icon.svg"))
+        );
+        assert_eq!(svg_path_from_uris(&[]), None);
+        assert_eq!(svg_path_from_uris(&["https://example.com/icon.svg"]), None);
     }
 
     #[test]

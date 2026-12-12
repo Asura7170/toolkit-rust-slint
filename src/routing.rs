@@ -315,11 +315,11 @@ impl Router {
     }
 
     /// The resident Router: the real inventory, colors, Timers, calculator,
-    /// emoji, Clipboard history and Captures over the shared memory lists.
+    /// emoji, Clipboard and Captures over the shared memory lists.
     pub fn with_library(
         keywords: Keywords,
         library: Rc<RefCell<Library>>,
-        history: Rc<RefCell<crate::history::History>>,
+        lists: Rc<RefCell<crate::lists::StoredLists>>,
     ) -> Self {
         Self::with_providers(
             keywords,
@@ -329,8 +329,11 @@ impl Router {
                 Box::new(Durations),
                 Box::new(Calculator),
                 Box::new(Emojis),
-                Box::new(crate::history::ClipboardProvider(history.clone())),
-                Box::new(crate::history::CaptureProvider(history)),
+                Box::new(crate::lists::StoredListsProvider::new(
+                    lists.clone(),
+                    Mode::Clipboard,
+                )),
+                Box::new(crate::lists::StoredListsProvider::new(lists, Mode::Capture)),
             ],
         )
     }
