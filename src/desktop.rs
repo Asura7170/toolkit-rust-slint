@@ -436,7 +436,7 @@ fn icon_to_image(icon: HICON) -> Option<slint::Image> {
         let mut alpha = vec![255u8; (width * height) as usize];
         if lines != 0 {
             let mut opaque = false;
-            for (index, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+            for (index, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let a = pixel[3];
                 alpha[index] = a;
                 opaque |= a != 0;
@@ -471,7 +471,7 @@ fn icon_to_image(icon: HICON) -> Option<slint::Image> {
         for (index, (target, source)) in buffer
             .make_mut_slice()
             .iter_mut()
-            .zip(pixels.chunks_exact(4))
+            .zip(pixels.as_chunks::<4>().0.iter())
             .enumerate()
         {
             *target = slint::Rgba8Pixel {
@@ -502,7 +502,7 @@ fn mask_pixels(dc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8
         bmiHeader: mask_header,
         ..Default::default()
     };
-    let stride = ((width + 31) / 32) * 4;
+    let stride = width.div_ceil(32) * 4;
     let mut mask_pixels = vec![0u8; (stride * height) as usize];
     let lines = unsafe {
         GetDIBits(

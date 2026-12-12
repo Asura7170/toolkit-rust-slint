@@ -263,7 +263,7 @@ impl Downloads {
         }
         self.seen.retain(|path, _| present.contains(path));
 
-        stable.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+        stable.sort_by_key(|candidate| std::cmp::Reverse(candidate.modified_ms));
         stable
     }
 }
