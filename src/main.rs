@@ -12,6 +12,7 @@ use toolkit::{LlmServices, Shell, ShellEvent, ShellPlatform};
 fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
     let settings_path = Settings::default_path();
+    let first_run = !settings_path.exists();
     let settings = Settings::load(&settings_path);
     let credentials = WindowsCredentials::new();
     let api_key = credentials.get().unwrap_or_else(|error| {
@@ -29,6 +30,10 @@ fn main() -> Result<(), slint::PlatformError> {
         },
     )));
     shell.borrow().platform().wire(Rc::downgrade(&shell));
+    if first_run {
+        // Settings carries the warning the keyboard hook must show once.
+        shell.borrow_mut().handle(ShellEvent::Settings);
+    }
 
     let receiver = GlobalHotKeyEvent::receiver().clone();
     let weak = Rc::downgrade(&shell);
