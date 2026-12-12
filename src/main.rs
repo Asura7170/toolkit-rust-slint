@@ -3,12 +3,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
 use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
 use toolkit::ocr::{Models, OarOcrEngine};
 use toolkit::settings::Settings;
-use toolkit::{LlmServices, Shell, ShellEvent, ShellPlatform};
+#[cfg(windows)]
+use toolkit::ShellPlatform;
+use toolkit::{LlmServices, Shell, ShellEvent};
 
 fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
@@ -41,6 +44,7 @@ fn main() -> Result<(), slint::PlatformError> {
         shell.borrow_mut().handle(ShellEvent::Settings);
     }
 
+    #[cfg(windows)]
     let receiver = GlobalHotKeyEvent::receiver().clone();
     let weak = Rc::downgrade(&shell);
     let mut ticks = 0u32;
@@ -53,12 +57,20 @@ fn main() -> Result<(), slint::PlatformError> {
                 return;
             };
             let mut shell = shell.borrow_mut();
+            #[cfg(windows)]
             while let Ok(event) = receiver.try_recv() {
                 if event.state == HotKeyState::Pressed {
                     if let Some(shell_event) = shell.platform().shell_event_for_hotkey(event.id()) {
                         shell.handle(shell_event);
                     }
                 }
+            }
+            #[cfg(target_os = "linux")]
+            loop {
+                let Some(event) = shell.platform_mut().take_portal_event() else {
+                    break;
+                };
+                shell.handle(event);
             }
             shell.tick(Instant::now());
             shell.poll();
