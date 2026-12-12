@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Toolkit
+Comment=Resident desktop toolkit: the Bar, Popup and Actions
+Exec=toolkit
+Icon=toolkit
+Categories=Utility;
+Terminal=false
+StartupNotify=false

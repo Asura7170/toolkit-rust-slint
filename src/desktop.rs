@@ -149,6 +149,12 @@ pub struct Desktop {
     portal_sender: std::sync::mpsc::Sender<crate::ShellEvent>,
     #[cfg(target_os = "linux")]
     loupe_notice_shown: bool,
+    #[cfg(target_os = "linux")]
+    portal_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    #[cfg(target_os = "linux")]
+    portal_hotkeys: Hotkeys,
+    #[cfg(target_os = "linux")]
+    portal_sequences: Sequences,
 }
 
 impl Desktop {
@@ -160,6 +166,9 @@ impl Desktop {
         let result = ResultWindow::new()?;
         let settings = Settings::new()?;
         let tray = Tray::new()?;
+        if let Err(error) = tray.show() {
+            eprintln!("could not show the tray icon: {error}");
+        }
         let alert = TimerAlert::new()?;
         let overlay = CaptureOverlay::new()?;
         let alert_weak = alert.as_weak();
@@ -170,6 +179,8 @@ impl Desktop {
         });
         #[cfg(target_os = "linux")]
         let (portal_sender, portal_events) = std::sync::mpsc::channel();
+        #[cfg(target_os = "linux")]
+        crate::linux_portal::spawn_tray_watcher_check(portal_sender.clone());
         Ok(Self {
             bar,
             popup,
@@ -207,6 +218,12 @@ impl Desktop {
             portal_sender,
             #[cfg(target_os = "linux")]
             loupe_notice_shown: false,
+            #[cfg(target_os = "linux")]
+            portal_generation: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            #[cfg(target_os = "linux")]
+            portal_hotkeys: Hotkeys::default(),
+            #[cfg(target_os = "linux")]
+            portal_sequences: Sequences::default(),
         })
     }
 
@@ -214,6 +231,25 @@ impl Desktop {
     #[cfg(target_os = "linux")]
     pub fn take_portal_event(&mut self) -> Option<ShellEvent> {
         self.portal_events.try_recv().ok()
+    }
+
+    /// Re-plans the portal shortcuts from the stored hotkeys and Popup
+    /// sequence and respawns their thread; the generation bump retires
+    /// the previous session (shortcut: during the brief overlap both
+    /// sessions may answer, until the old thread notices within 25 ms).
+    #[cfg(target_os = "linux")]
+    fn spawn_portal_shortcuts(&mut self) -> Result<(), String> {
+        self.portal_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let (plan, refusals) =
+            crate::linux_portal::shortcut_plan(&self.portal_hotkeys, &self.portal_sequences);
+        crate::linux_portal::spawn_portal_shortcuts(
+            self.portal_sender.clone(),
+            plan,
+            refusals,
+            self.portal_sequences.window_ms,
+            self.portal_generation.clone(),
+        )
     }
 
     /// Connects the Slint callbacks to the shell. Call once the shell exists.
@@ -337,6 +373,11 @@ impl Desktop {
             });
 
         let weak = shell.clone();
+        self.settings.on_autostart_edited(move |enabled| {
+            dispatch(&weak, ShellEvent::AutostartChanged(enabled));
+        });
+
+        let weak = shell.clone();
         self.settings.on_hotkeys_edited(move |hotkeys| {
             dispatch(
                 &weak,
@@ -345,6 +386,7 @@ impl Desktop {
                     selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
+                    double_press: hotkeys.double_press.to_string(),
                 },
             );
         });
@@ -679,10 +721,9 @@ impl ShellPlatform for Desktop {
     }
 
     #[cfg(target_os = "linux")]
-    fn register_hotkeys(&mut self, _hotkeys: &Hotkeys) -> Result<(), String> {
-        // One chord through the GlobalShortcuts portal; the desktop asks
-        // the user to confirm it, and failures degrade to in-app only.
-        crate::linux_portal::spawn_bar_shortcut(self.portal_sender.clone())
+    fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String> {
+        self.portal_hotkeys = hotkeys.clone();
+        self.spawn_portal_shortcuts()
     }
 
     #[cfg(target_os = "linux")]
@@ -691,10 +732,12 @@ impl ShellPlatform for Desktop {
     }
 
     #[cfg(target_os = "linux")]
-    fn set_sequences(&mut self, _sequences: &Sequences) -> Result<(), String> {
-        Err(crate::linux_portal::unavailable_notice(
-            "the Popup sequence",
-        ))
+    fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
+        // Portal-counted instead of a keyboard hook: the stored snapshot is
+        // re-planned on the next spawn, with the 200-500 ms window carried
+        // by Sequences. Ctrl+C is refused by the plan, never bound.
+        self.portal_sequences = sequences.clone();
+        self.spawn_portal_shortcuts()
     }
 
     #[cfg(target_os = "linux")]
@@ -734,7 +777,27 @@ impl ShellPlatform for Desktop {
 
     #[cfg(target_os = "linux")]
     fn clipboard_monitoring(&self) -> bool {
+        // Honest unavailable state: ashpd's Clipboard portal needs an
+        // InputCapture/RemoteDesktop session, so no standalone Linux
+        // Clipboard feed exists here. The Bar shows the notice from
+        // ticket 12 instead of an empty list. The copy-first Popup read
+        // below is a one-off read, not monitoring.
         false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn no_selected_text_notice(&self) -> Option<String> {
+        Some(crate::linux_portal::copy_first_notice())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
+        crate::linux_autostart::set_enabled(enabled)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn autostart_state(&self) -> Option<bool> {
+        crate::linux_autostart::current_state()
     }
 
     #[cfg(target_os = "linux")]
@@ -1242,6 +1305,15 @@ impl ShellPlatform for Desktop {
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings
             .set_loupe_hotkey(settings.hotkeys.loupe.to_text().as_str().into());
+        self.settings
+            .set_double_press_hotkey(settings.hotkeys.double_press.to_text().as_str().into());
+        #[cfg(target_os = "linux")]
+        {
+            self.settings.set_linux_available(true);
+            self.settings.set_autostart_enabled(
+                self.autostart_state().unwrap_or(settings.autostart_enabled),
+            );
+        }
         self.settings
             .set_clipboard_capacity(settings.clipboard_cap.to_string().as_str().into());
         self.settings
@@ -2010,11 +2082,14 @@ impl SelectionProbe for Desktop {
     }
 
     fn simulate_copy(&mut self) -> Option<String> {
-        self.show_result(
-            &crate::linux_portal::unavailable_notice("Reading the selected text"),
-            false,
-        );
-        None
+        // Copy-first reading: the user already copied, so this "copy" is
+        // a plain Clipboard read. Nothing is simulated or written, and
+        // restore_clipboard below stays a no-op. Empty or non-text
+        // content reads as None and the shell shows the copy-first notice.
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return None;
+        };
+        clipboard.get_text().ok()
     }
 
     fn restore_clipboard(&mut self, _prior: &ClipboardPayload) {}

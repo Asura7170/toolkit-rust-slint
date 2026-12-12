@@ -104,6 +104,8 @@ pub struct Settings {
     pub clipboard_cap: u16,
     /// Captures kept in memory; 0 disables the list.
     pub capture_cap: u16,
+    /// Start at login (Linux autostart entry); ignored on other platforms.
+    pub autostart_enabled: bool,
 }
 
 impl Default for Settings {
@@ -117,6 +119,7 @@ impl Default for Settings {
             ocr_model: OcrModel::default(),
             clipboard_cap: Self::DEFAULT_CLIPBOARD_CAP,
             capture_cap: Self::DEFAULT_CAPTURE_CAP,
+            autostart_enabled: true,
         }
     }
 }
@@ -183,6 +186,18 @@ impl Settings {
                     }
                     continue;
                 }
+                "double_press_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.double_press = chord;
+                    }
+                    continue;
+                }
+                "autostart_enabled" => {
+                    if let Ok(enabled) = value.parse::<bool>() {
+                        settings.autostart_enabled = enabled;
+                    }
+                    continue;
+                }
                 "ocr_model" => {
                     if let Some(model) = OcrModel::parse(value) {
                         settings.ocr_model = model;
@@ -233,7 +248,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -254,6 +269,8 @@ impl Settings {
             self.ocr_model.as_str(),
             self.clipboard_cap,
             self.capture_cap,
+            self.hotkeys.double_press.to_text(),
+            self.autostart_enabled,
         )
     }
 
@@ -380,6 +397,7 @@ mod tests {
                 selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
+                double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
             },
             ..Settings::default()
         };
@@ -430,6 +448,7 @@ mod tests {
                 selected_text: crate::hotkeys::Chord::parse("Ctrl+Alt+W").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
+                double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
             },
             ..Settings::default()
         };

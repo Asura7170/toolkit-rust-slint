@@ -14,6 +14,16 @@ use toolkit::ShellPlatform;
 use toolkit::{LlmServices, Shell, ShellEvent};
 
 fn main() -> Result<(), slint::PlatformError> {
+    #[cfg(target_os = "linux")]
+    let (instance_sender, instance_events) = std::sync::mpsc::channel();
+    #[cfg(target_os = "linux")]
+    let _instance_guard = match toolkit::linux_instance::acquire(instance_sender) {
+        toolkit::linux_instance::AcquireOutcome::Primary(guard) => guard,
+        toolkit::linux_instance::AcquireOutcome::SecondInstance => {
+            eprintln!("{}", toolkit::linux_instance::second_instance_notice());
+            return Ok(());
+        }
+    };
     let desktop = Desktop::new()?;
     let settings_path = Settings::default_path();
     let first_run = !settings_path.exists();
@@ -43,6 +53,14 @@ fn main() -> Result<(), slint::PlatformError> {
         // Settings carries the warning the keyboard hook must show once.
         shell.borrow_mut().handle(ShellEvent::Settings);
     }
+    #[cfg(target_os = "linux")]
+    if first_run {
+        if let Err(error) = toolkit::linux_autostart::register_first_run() {
+            shell.borrow_mut().handle(ShellEvent::Notice(format!(
+                "Starting at login could not be set up: {error}"
+            )));
+        }
+    }
 
     #[cfg(windows)]
     let receiver = GlobalHotKeyEvent::receiver().clone();
@@ -64,6 +82,10 @@ fn main() -> Result<(), slint::PlatformError> {
                         shell.handle(shell_event);
                     }
                 }
+            }
+            #[cfg(target_os = "linux")]
+            while let Ok(event) = instance_events.try_recv() {
+                shell.handle(event);
             }
             #[cfg(target_os = "linux")]
             loop {

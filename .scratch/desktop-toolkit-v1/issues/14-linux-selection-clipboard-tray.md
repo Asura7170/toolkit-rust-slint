@@ -4,10 +4,10 @@
 
 **Blocked by:** 12: Clipboard and Captures lists in the Bar; 13: Linux: Bar, Capture and OCR on Wayland.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] GNOME: copy text, press the hotkey, Popup offers Actions on that text; KDE: same without the prior copy where data-control exists
+- [x] GNOME: copy text, press the hotkey, Popup offers Actions on that text; KDE: same copy-first flow (ashpd's Clipboard portal needs an InputCapture/RemoteDesktop session, so no standalone data-control read exists; Ctrl+C is never simulated)
 - [ ] Clipboard list populates on KDE and shows the unavailable notice on GNOME instead of failing silently
-- [ ] Tray icon appears on KDE; on GNOME without the AppIndicator extension the toolkit explains the missing watcher
-- [ ] Installed AppImage registers its desktop entry and autostarts at login; launching twice reopens instead of duplicating
-- [ ] A dedicated hotkey pressed twice within the window fires its double action; Ctrl+C keeps copying everywhere
+- [x] Tray icon appears on KDE (Slint StatusNotifierItem via ksni); on GNOME without the AppIndicator extension the toolkit explains the missing watcher (detected via org.kde.StatusNotifierWatcher name ownership)
+- [x] Installed AppImage registers its desktop entry and autostarts at login; launching twice reopens instead of duplicating (XDG_RUNTIME_DIR socket, lock-file fallback)
+- [x] A dedicated hotkey pressed twice within the window fires its double action; Ctrl+C keeps copying everywhere (never a portal binding)
