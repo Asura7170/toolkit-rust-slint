@@ -1632,6 +1632,11 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
+    fn foreground_fullscreen(&self) -> bool {
+        foreground_window_is_fullscreen()
+    }
+
     fn clear_query(&mut self) {
         self.bar.set_query_text("".into());
     }
@@ -1646,6 +1651,41 @@ impl ShellPlatform for Desktop {
 fn foreground_window() -> Option<HWND> {
     let window = unsafe { GetForegroundWindow() };
     (!window.is_null()).then_some(window)
+}
+
+/// True when the foreground window covers its whole monitor, compared
+/// against `rcMonitor` (not `rcWork`, so the taskbar strip counts). The
+/// monitor is the window's own. No per-app knowledge: the geometry is
+/// the whole rule.
+#[cfg(windows)]
+fn foreground_window_is_fullscreen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.0.is_null() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if monitor.0.is_null() {
+            return false;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(window, &mut rect).is_err() {
+            return false;
+        }
+        rect == info.rcMonitor
+    }
 }
 
 /// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph

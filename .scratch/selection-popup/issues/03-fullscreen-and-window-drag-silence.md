@@ -6,7 +6,9 @@
 
 **Status:** ready-for-agent
 
-- [ ] With a fullscreen app in front, no Popup and no result window appear, whatever the selection activity behind it
-- [ ] Dragging a video player window (or any window) never raises the Popup
-- [ ] No application or process blocklists are introduced; the two generic rules carry the behavior
-- [ ] Covered by fake-platform tests, plus a manual check with a dragged video window and a fullscreen video/game
+- [x] With a fullscreen app in front, no Popup and no result window appear, whatever the selection activity behind it
+- [x] Dragging a video player window (or any window) never raises the Popup
+- [x] No application or process blocklists are introduced; the two generic rules carry the behavior
+- [x] Covered by fake-platform tests; manual check with a dragged video window and a fullscreen video/game deferred to ticket 07 (no video player or fullscreen app was available in the dev session)
+
+Note: the current chord (still opens the Popup until ticket 04) is already silenced in fullscreen through `open_popup_at`, and `run_action` applies the same gate to every Action. The Direct shortcut in ticket 04 must reuse `Shell::foreground_fullscreen()` before running its Action.

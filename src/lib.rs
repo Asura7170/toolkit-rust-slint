@@ -218,6 +218,12 @@ pub trait ShellPlatform: SelectionProbe {
     fn open_item(&mut self, target: &LaunchTarget);
     /// The process behind the current foreground window, when Windows exposes it.
     fn foreground_app(&mut self) -> Option<PathBuf>;
+    /// True when the foreground window covers its whole monitor
+    /// (fullscreen): the selection layer stays silent. Platforms
+    /// without detection keep the default false.
+    fn foreground_fullscreen(&self) -> bool {
+        false
+    }
     /// Clears the text in the Bar after an item opens.
     fn clear_query(&mut self);
     fn quit(&mut self);
@@ -1011,7 +1017,9 @@ impl<P: ShellPlatform> Shell<P> {
                 if let Err(notice) = result {
                     self.result = None;
                     self.platform.set_result_status("");
-                    self.platform.show_result(&notice, false);
+                    if !self.foreground_fullscreen() {
+                        self.platform.show_result(&notice, false);
+                    }
                 }
             }
             ShellEvent::SpeechVoicesLoaded(result) => self.show_speech_voices(result),
@@ -1021,6 +1029,9 @@ impl<P: ShellPlatform> Shell<P> {
                 self.result = None;
             }
             ShellEvent::Notice(text) => {
+                if self.foreground_fullscreen() {
+                    return;
+                }
                 self.result = Some(ActionResult {
                     answer: text.clone(),
                     selection: None,
@@ -1387,6 +1398,13 @@ impl<P: ShellPlatform> Shell<P> {
         self.refresh_loupe();
     }
 
+    /// True while a fullscreen window is in front: the selection layer
+    /// stays silent there. The one query every gate shares (Popup,
+    /// result windows, and the chord the Direct shortcut will reuse).
+    fn foreground_fullscreen(&self) -> bool {
+        self.platform.foreground_fullscreen()
+    }
+
     /// Raises the Popup for a mouse selection that just ended, when the
     /// master toggle is on. The platform query is read-only and runs only
     /// on a release — never mid-drag and never on a timer.
@@ -1410,6 +1428,11 @@ impl<P: ShellPlatform> Shell<P> {
         let Some(release) = self.platform.take_selection_release() else {
             return;
         };
+        if self.foreground_fullscreen() {
+            // The release is already dropped: leaving fullscreen cannot
+            // replay it, and the selection is never read.
+            return;
+        }
         let Some(current) = self.platform.current_selection() else {
             return;
         };
@@ -1473,6 +1496,9 @@ impl<P: ShellPlatform> Shell<P> {
     /// the Popup when text came back. Selection mode ends after one drag.
     fn open_popup_at(&mut self, point: Point) {
         self.exit_selection_mode();
+        if self.foreground_fullscreen() {
+            return;
+        }
         let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
             // Copy-first platforms (Linux) explain the empty Clipboard
@@ -1764,6 +1790,9 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         };
         self.platform.hide_popup();
+        if self.foreground_fullscreen() {
+            return;
+        }
 
         if action.kind == ActionKind::Listen {
             self.supersede_action();
@@ -1805,6 +1834,12 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     fn show_action_result(&mut self, result: Result<String, LlmError>) {
+        if self.foreground_fullscreen() {
+            // Total silence: drop the answer and the waiting window.
+            self.inflight = None;
+            self.platform.hide_result();
+            return;
+        }
         // Only a real answer may replace the selection; an error or an empty
         // reply is shown and copied, never typed into the document.
         let (answer, replaceable) = match result {
