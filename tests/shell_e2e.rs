@@ -87,6 +87,10 @@ struct FakePlatform {
     opened: Vec<LaunchTarget>,
     foreground: Option<PathBuf>,
     favorites: Vec<Favorite>,
+    clipboard_changes: std::collections::VecDeque<toolkit::history::ClipboardObservation>,
+    clipboard_seq: u32,
+    loopback_clipboard: bool,
+    monitoring: bool,
 }
 
 impl FakePlatform {
@@ -166,6 +170,10 @@ impl FakePlatform {
             opened: Vec::new(),
             foreground: None,
             favorites: Vec::new(),
+            clipboard_changes: std::collections::VecDeque::new(),
+            clipboard_seq: 0,
+            loopback_clipboard: false,
+            monitoring: true,
         }
     }
 
@@ -181,6 +189,17 @@ impl FakePlatform {
             .last()
             .map(|(_, status)| status.as_str())
             .unwrap_or("")
+    }
+
+    /// Queues an external Clipboard change as the listener would deliver it.
+    fn push_clipboard_change(&mut self, payload: ClipboardPayload, sensitive: bool) {
+        self.clipboard_seq += 1;
+        self.clipboard_changes
+            .push_back(toolkit::history::ClipboardObservation {
+                sequence: self.clipboard_seq,
+                sensitive,
+                payload,
+            });
     }
 
     fn last_llm_status(&self) -> &str {
@@ -319,7 +338,29 @@ impl ShellPlatform for FakePlatform {
             return false;
         }
         self.copied_images.push(capture.clone());
+        if self.loopback_clipboard {
+            self.push_clipboard_change(
+                ClipboardPayload::Image {
+                    width: capture.width as usize,
+                    height: capture.height as usize,
+                    bytes: capture.rgba.clone(),
+                },
+                false,
+            );
+        }
         true
+    }
+
+    fn clipboard_change(&mut self) -> Option<toolkit::history::ClipboardObservation> {
+        self.clipboard_changes.pop_front()
+    }
+
+    fn clipboard_sequence(&self) -> u32 {
+        self.clipboard_seq
+    }
+
+    fn clipboard_monitoring(&self) -> bool {
+        self.monitoring
     }
 
     fn show_bar(&mut self) {
@@ -384,6 +425,9 @@ impl ShellPlatform for FakePlatform {
 
     fn copy_text(&mut self, text: &str) {
         self.copied.push(text.to_string());
+        if self.loopback_clipboard {
+            self.push_clipboard_change(ClipboardPayload::Text(text.to_string()), false);
+        }
     }
 
     fn insert_text(&mut self, text: &str) -> bool {
@@ -446,11 +490,19 @@ impl SelectionProbe for FakePlatform {
 
     fn simulate_copy(&mut self) -> Option<String> {
         self.simulate_calls += 1;
+        if self.loopback_clipboard {
+            if let Some(text) = &self.simulated_text {
+                self.push_clipboard_change(ClipboardPayload::Text(text.clone()), false);
+            }
+        }
         self.simulated_text.clone()
     }
 
     fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
         self.restored.push(prior.clone());
+        if self.loopback_clipboard {
+            self.push_clipboard_change(prior.clone(), false);
+        }
     }
 
     fn selection_target(&self, _point: Point) -> Option<Target> {
@@ -2900,6 +2952,260 @@ fn picking_a_color_copies_the_pixel_hex_and_hides_the_loupe() {
     assert!(!shell.platform().picker);
 }
 
+#[test]
+fn copying_text_and_images_lists_them_newest_first_in_clipboard_mode() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().push_clipboard_change(
+        ClipboardPayload::Text("first copy\nsecond line".to_string()),
+        false,
+    );
+    shell.platform_mut().push_clipboard_change(
+        ClipboardPayload::Image {
+            width: 1,
+            height: 1,
+            bytes: vec![255, 0, 0, 255],
+        },
+        false,
+    );
+    shell.poll();
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].title, "Image 1x1");
+    assert_eq!(rows[0].action, RowAction::RecopyClipboard(0));
+    assert_eq!(
+        rows[1].title, "first copy",
+        "text previews take the first line"
+    );
+    assert_eq!(rows[1].action, RowAction::RecopyClipboard(1));
+}
+
+#[test]
+fn selecting_a_clipboard_entry_recopies_it_without_duplicating() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().loopback_clipboard = true;
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("one".to_string()), false);
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("two".to_string()), false);
+    shell.poll();
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    shell.handle(ShellEvent::Activate(1));
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().copied,
+        ["one"],
+        "the entry is copied again"
+    );
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+    let rows = &shell.platform().rows;
+    assert_eq!(
+        rows.len(),
+        2,
+        "our own re-copy must not enter history twice"
+    );
+    assert_eq!(
+        rows[0].title, "one",
+        "the re-copied entry moved to the front"
+    );
+}
+
+#[test]
+fn selecting_an_image_entry_recopies_the_image() {
+    let mut shell = Shell::new(FakePlatform::new());
+    let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255];
+    shell.platform_mut().push_clipboard_change(
+        ClipboardPayload::Image {
+            width: 2,
+            height: 1,
+            bytes: rgba.clone(),
+        },
+        false,
+    );
+    shell.poll();
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(
+        shell.platform().copied_images,
+        [Capture {
+            width: 2,
+            height: 1,
+            rgba
+        }]
+    );
+}
+
+#[test]
+fn producer_marked_sensitive_content_never_appears() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("secret".to_string()), true);
+    shell.poll();
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    assert_eq!(shell.platform().rows[0].title, "No copies yet");
+}
+
+#[test]
+fn text_copied_from_a_password_field_is_skipped() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().uia = UiaRead::Password;
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("hunter2".to_string()), false);
+    shell.poll();
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    assert_eq!(shell.platform().rows[0].title, "No copies yet");
+}
+
+#[test]
+fn the_simulated_copy_and_restore_cycle_never_enters_history() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().loopback_clipboard = true;
+    shell.platform_mut().simulated_text = Some("selected words".to_string());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(
+        shell.platform().popup_visible,
+        "the selection still opens the Popup"
+    );
+    shell.poll();
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+    assert_eq!(
+        shell.platform().rows[0].title,
+        "No copies yet",
+        "neither the simulated copy nor the restore write is listed"
+    );
+}
+
+#[test]
+fn caps_are_adjustable_from_settings_and_zero_disables_a_list() {
+    let mut shell = Shell::new(FakePlatform::new());
+    for text in ["one", "two", "three"] {
+        shell
+            .platform_mut()
+            .push_clipboard_change(ClipboardPayload::Text(text.to_string()), false);
+    }
+    shell.poll();
+
+    shell.handle(ShellEvent::HistoryCapsChanged {
+        clipboard: "2".to_string(),
+        capture: "0".to_string(),
+    });
+    assert_eq!(shell.settings().clipboard_cap, 2);
+    assert_eq!(shell.settings().capture_cap, 0);
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+    let titles: Vec<&str> = shell
+        .platform()
+        .rows
+        .iter()
+        .map(|row| row.title.as_str())
+        .collect();
+    assert_eq!(titles, ["three", "two"], "the oldest copy was evicted");
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    shell.handle(ShellEvent::QueryEdited("x ".to_string()));
+    assert_eq!(
+        shell.platform().rows[0].title,
+        "No Captures yet",
+        "a zero cap disables the Captures list"
+    );
+
+    shell.handle(ShellEvent::HistoryCapsChanged {
+        clipboard: "junk".to_string(),
+        capture: "junk".to_string(),
+    });
+    assert_eq!(shell.settings().clipboard_cap, 2, "junk keeps the cap");
+}
+
+#[test]
+fn a_completed_capture_is_listed_and_reopens_its_popup() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 10, y: 10 },
+    });
+    shell.handle(ShellEvent::PopupDismissed);
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("x ".to_string()));
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows[0].title, "Capture 2x2");
+    assert_eq!(rows[0].action, RowAction::ReopenCapture(0));
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert!(
+        !shell.platform().bar_visible,
+        "the Bar hands over to the Popup"
+    );
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_actions,
+        toolkit::CAPTURE_ACTIONS
+            .map(|name| name.to_string())
+            .to_vec(),
+        "the reopened Popup offers the Capture actions"
+    );
+
+    shell.handle(ShellEvent::PopupAction(2));
+    assert_eq!(
+        shell.platform().copied_images,
+        [sample_capture()],
+        "Copy image on the reopened Capture copies the stored image"
+    );
+}
+
+#[test]
+fn restarting_starts_with_empty_lists_because_nothing_is_persisted() {
+    let mut first = Shell::new(FakePlatform::new());
+    first
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("kept".to_string()), false);
+    first.poll();
+    first.handle(ShellEvent::CaptureDelimited {
+        capture: sample_capture(),
+        at: Point { x: 0, y: 0 },
+    });
+    drop(first);
+
+    let mut restarted = Shell::new(FakePlatform::new());
+    restarted.handle(ShellEvent::QueryEdited("p ".to_string()));
+    assert_eq!(restarted.platform().rows[0].title, "No copies yet");
+    restarted.handle(ShellEvent::QueryEdited("x ".to_string()));
+    assert_eq!(restarted.platform().rows[0].title, "No Captures yet");
+}
+
+#[test]
+fn unavailable_monitoring_shows_a_notice_instead_of_a_dead_list() {
+    let mut platform = FakePlatform::new();
+    platform.monitoring = false;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
+
+    assert_eq!(
+        shell.platform().rows[0].title,
+        "Clipboard monitoring is unavailable"
+    );
+}
 #[test]
 fn escape_cancels_color_picking_without_copying() {
     let mut shell = Shell::new(FakePlatform::new());

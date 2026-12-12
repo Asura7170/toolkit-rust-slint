@@ -103,6 +103,7 @@ pub struct Desktop {
     fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
+    clipboard_listener: crate::win_clipboard::ClipboardListener,
     loupe_last: Option<Point>,
     loupe_pinned: bool,
 }
@@ -143,6 +144,7 @@ impl Desktop {
             fallback_hotkey: None,
             previous_foreground: None,
             icons: HashMap::new(),
+            clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
             loupe_last: None,
             loupe_pinned: false,
         })
@@ -249,6 +251,17 @@ impl Desktop {
                 dispatch(&weak, ShellEvent::FocusLost);
             }
             EventResult::Propagate
+        });
+
+        let weak = shell.clone();
+        self.settings.on_caps_edited(move |clipboard, capture| {
+            dispatch(
+                &weak,
+                ShellEvent::HistoryCapsChanged {
+                    clipboard: clipboard.to_string(),
+                    capture: capture.to_string(),
+                },
+            );
         });
 
         let weak = shell.clone();
@@ -844,6 +857,22 @@ impl ShellPlatform for Desktop {
         true
     }
 
+    fn clipboard_change(&mut self) -> Option<crate::history::ClipboardObservation> {
+        if !self.clipboard_listener.take_pending() {
+            return None;
+        }
+        let payload = self.selection.clipboard_payload();
+        self.clipboard_listener.observe(payload)
+    }
+
+    fn clipboard_sequence(&self) -> u32 {
+        self.clipboard_listener.sequence()
+    }
+
+    fn clipboard_monitoring(&self) -> bool {
+        self.clipboard_listener.available()
+    }
+
     fn copy_image(&mut self, capture: &Capture) -> bool {
         let image = arboard::ImageData {
             width: capture.width as usize,
@@ -976,6 +1005,10 @@ impl ShellPlatform for Desktop {
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings
             .set_loupe_hotkey(settings.hotkeys.loupe.to_text().as_str().into());
+        self.settings
+            .set_clipboard_capacity(settings.clipboard_cap.to_string().as_str().into());
+        self.settings
+            .set_capture_capacity(settings.capture_cap.to_string().as_str().into());
         self.settings
             .set_sequence_enabled(settings.sequences.enabled);
         self.settings

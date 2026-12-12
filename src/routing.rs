@@ -28,6 +28,8 @@ pub enum RowKind {
     Color,
     Duration,
     Emoji,
+    Clipboard,
+    Capture,
 }
 
 /// Where opening a Bar row leads.
@@ -61,6 +63,10 @@ pub enum RowAction {
     StartTimer(u64),
     /// Starts the color picker: click copies the pixel HEX.
     PickColor,
+    /// Re-copies the Clipboard entry at this newest-first index.
+    RecopyClipboard(usize),
+    /// Reopens the Capture Popup for the Capture at this newest-first index.
+    ReopenCapture(usize),
     /// Not wired yet; ticket 04 plugs in the real action.
     Stub,
 }
@@ -308,8 +314,13 @@ impl Router {
         }
     }
 
-    /// The resident Router: the real inventory, colors, Timers, calculator and emoji.
-    pub fn with_library(keywords: Keywords, library: Rc<RefCell<Library>>) -> Self {
+    /// The resident Router: the real inventory, colors, Timers, calculator,
+    /// emoji, Clipboard history and Captures over the shared memory lists.
+    pub fn with_library(
+        keywords: Keywords,
+        library: Rc<RefCell<Library>>,
+        history: Rc<RefCell<crate::history::History>>,
+    ) -> Self {
         Self::with_providers(
             keywords,
             vec![
@@ -318,6 +329,8 @@ impl Router {
                 Box::new(Durations),
                 Box::new(Calculator),
                 Box::new(Emojis),
+                Box::new(crate::history::ClipboardProvider(history.clone())),
+                Box::new(crate::history::CaptureProvider(history)),
             ],
         )
     }

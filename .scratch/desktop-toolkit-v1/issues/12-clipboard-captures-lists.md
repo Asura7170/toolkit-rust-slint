@@ -4,7 +4,7 @@
 
 **Blocked by:** 02: Bar query routing and calculator mode; 10: Capture with OCR and model downloads on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Copying text and images in other apps adds them to the Clipboard list; keyboard navigation reaches them all
 - [ ] Selecting an entry re-copies it (text or image) and selecting a Capture reopens its actions

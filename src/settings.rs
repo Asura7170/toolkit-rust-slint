@@ -92,7 +92,7 @@ impl Default for Sequences {
 
 /// The persisted settings, minimal and extensible: one `key=value` line per
 /// setting, unknown keys ignored on load.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     pub keywords: Keywords,
     pub hotkeys: Hotkeys,
@@ -100,6 +100,40 @@ pub struct Settings {
     pub llm: LlmConfig,
     pub speech: SpeechSettings,
     pub ocr_model: OcrModel,
+    /// Clipboard entries kept in memory; 0 disables the list.
+    pub clipboard_cap: u16,
+    /// Captures kept in memory; 0 disables the list.
+    pub capture_cap: u16,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            keywords: Keywords::default(),
+            hotkeys: Hotkeys::default(),
+            sequences: Sequences::default(),
+            llm: LlmConfig::default(),
+            speech: SpeechSettings::default(),
+            ocr_model: OcrModel::default(),
+            clipboard_cap: Self::DEFAULT_CLIPBOARD_CAP,
+            capture_cap: Self::DEFAULT_CAPTURE_CAP,
+        }
+    }
+}
+
+impl Settings {
+    pub const MAX_CAP: u16 = 200;
+    pub const DEFAULT_CLIPBOARD_CAP: u16 = 20;
+    pub const DEFAULT_CAPTURE_CAP: u16 = 10;
+
+    /// A cap from Settings text: parsed values clamp to 0..=200, junk keeps
+    /// the fallback.
+    pub fn cap_from(value: &str, fallback: u16) -> u16 {
+        value
+            .parse::<u16>()
+            .map(|cap| cap.min(Self::MAX_CAP))
+            .unwrap_or(fallback)
+    }
 }
 
 impl Settings {
@@ -161,6 +195,14 @@ impl Settings {
                     }
                     continue;
                 }
+                "clipboard_cap" => {
+                    settings.clipboard_cap = Self::cap_from(value, Self::DEFAULT_CLIPBOARD_CAP);
+                    continue;
+                }
+                "capture_cap" => {
+                    settings.capture_cap = Self::cap_from(value, Self::DEFAULT_CAPTURE_CAP);
+                    continue;
+                }
                 "popup_sequence_window_ms" => {
                     if let Ok(window_ms) = value.parse::<u16>() {
                         settings.sequences.window_ms =
@@ -191,7 +233,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -210,6 +252,8 @@ impl Settings {
             self.speech.sapi_voice,
             self.speech.online_voice,
             self.ocr_model.as_str(),
+            self.clipboard_cap,
+            self.capture_cap,
         )
     }
 
@@ -494,6 +538,24 @@ mod tests {
             Settings::from_text("ocr_model=huge\n").ocr_model,
             crate::ocr::OcrModel::Small
         );
+    }
+
+    #[test]
+    fn caps_default_to_20_and_10_clamp_to_200_and_round_trip() {
+        let settings = Settings::default();
+        assert_eq!(settings.clipboard_cap, 20);
+        assert_eq!(settings.capture_cap, 10);
+
+        let settings = Settings {
+            clipboard_cap: 0,
+            capture_cap: 200,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+
+        let clamped = Settings::from_text("clipboard_cap=999\ncapture_cap=soon\n");
+        assert_eq!(clamped.clipboard_cap, 200);
+        assert_eq!(clamped.capture_cap, 10, "junk keeps the default");
     }
 
     #[test]
