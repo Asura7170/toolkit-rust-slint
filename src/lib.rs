@@ -45,7 +45,8 @@ use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Target, UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target,
+    UiaRead,
 };
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
@@ -661,7 +662,9 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::DoubleChordHotkey => self.run_direct_shortcut(),
+            ShellEvent::DoubleChordHotkey => {
+                self.run_direct_shortcut(self.last_clipboard_text.clone())
+            }
             ShellEvent::CaptureHotkey => {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
@@ -1364,9 +1367,14 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
-        self.drain_clipboard_changes();
-        if self.platform.take_sequence_fired() {
-            self.handle(ShellEvent::DoubleChordHotkey);
+        // Snapshot the first copy before draining: a second copy drained
+        // in this same poll must never become the text compared against
+        // the live selection, or A then B would look identical.
+        let sequence_fired = self.platform.take_sequence_fired();
+        let first_copy = self.last_clipboard_text.clone();
+        let first_drained = self.drain_clipboard_changes();
+        if sequence_fired {
+            self.run_direct_shortcut(first_copy.or(first_drained));
         }
         if let Some(pending) = self.pending_ask.take() {
             match pending.receiver.try_recv() {
@@ -1624,8 +1632,10 @@ impl<P: ShellPlatform> Shell<P> {
     /// order: already-seen sequences, our own suppressed writes
     /// (re-copies), producer-excluded content, and text copied while a
     /// password field has focus.
-    fn drain_clipboard_changes(&mut self) {
+    /// Returns the first accepted text drained in this pass, if any.
+    fn drain_clipboard_changes(&mut self) -> Option<String> {
         let mut changed = false;
+        let mut first_text: Option<String> = None;
         while let Some(observation) = self.platform.clipboard_change() {
             if observation.sequence != 0 {
                 if observation.sequence == self.last_clipboard_sequence {
@@ -1650,6 +1660,9 @@ impl<P: ShellPlatform> Shell<P> {
             }
             match &observation.payload {
                 ClipboardPayload::Text(text) => {
+                    if first_text.is_none() {
+                        first_text = Some(text.clone());
+                    }
                     self.last_clipboard_text = Some(text.clone());
                 }
                 _ => self.last_clipboard_text = None,
@@ -1661,6 +1674,7 @@ impl<P: ShellPlatform> Shell<P> {
         if changed && self.platform.bar_visible() && self.query_in_lists_mode() {
             self.display_current();
         }
+        first_text
     }
 
     /// Reads the selection at the point with the documented passes and opens
@@ -1689,10 +1703,13 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Runs the Direct shortcut: the configured Action on the copied text,
     /// with no Popup. The hook carries no payload, so the text comes from
-    /// the last drained Clipboard observation (poll drains before the
-    /// sequence check) and the live selection read, the same UIA-first
-    /// pipeline the Popup used, confirms both copies were identical.
-    fn run_direct_shortcut(&mut self) {
+    /// the first copy drained for this chord (snapshotted before the poll
+    /// drained any second copy). The live selection read, the same
+    /// UIA-first pipeline the Popup used, confirms both copies were
+    /// identical; when it exposes no selection at all, the first copy
+    /// itself is the payload because the hook swallowed the second
+    /// Ctrl+C, leaving the Clipboard holding the first copy.
+    fn run_direct_shortcut(&mut self, first_copy: Option<String>) {
         if !self.settings.auto_popup_enabled {
             return;
         }
@@ -1700,7 +1717,7 @@ impl<P: ShellPlatform> Shell<P> {
             self.last_clipboard_text = None;
             return;
         }
-        let Some(copied) = self.last_clipboard_text.take() else {
+        let Some(copied) = first_copy else {
             return;
         };
         let copied = copied.trim().to_string();
@@ -1708,12 +1725,40 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
         let point = self.platform.cursor();
-        let Some(selection) = selection::read_selection(&mut self.platform, point) else {
-            return;
-        };
-        if selection.text != copied {
+        let current = self.platform.current_selection();
+        if current
+            .as_ref()
+            .is_some_and(|current| current.password || current.own_window)
+        {
             return;
         }
+        let copied = match selection::read_selection(&mut self.platform, point) {
+            Some(selection) => {
+                if selection.text != copied {
+                    return;
+                }
+                copied
+            }
+            None => {
+                // Bounded fallback: only when the live read exposes no
+                // selection. The toggle and fullscreen gates above and
+                // the drain filters (sensitive, password probe) already
+                // applied to this copy; password surfaces and a focused
+                // selection with different text still block it.
+                if self.platform.uia_selection(point) == UiaRead::Password
+                    || self.platform.surface(point) == Surface::Password
+                {
+                    return;
+                }
+                if current.as_ref().is_some_and(|current| {
+                    let text = current.text.trim();
+                    !text.is_empty() && text != copied
+                }) {
+                    return;
+                }
+                copied
+            }
+        };
         let Some(index) = self.direct_action_index() else {
             return;
         };

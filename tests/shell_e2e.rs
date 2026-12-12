@@ -1525,6 +1525,163 @@ fn two_different_copies_trigger_nothing() {
 }
 
 #[test]
+fn two_different_copies_drained_before_the_check_trigger_nothing() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("second fragment".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    // Both copies drain in the poll that also sees the sequence fired:
+    // the second copy must not become the text the live selection is
+    // compared against.
+    platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
+    platform.push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None, "A then B never fires");
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn a_first_copy_drained_in_an_earlier_poll_is_the_one_compared() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    shell.poll();
+
+    // The second copy drains in the poll that sees the sequence fired.
+    shell.platform_mut().uia = UiaRead::Text("second fragment".to_string());
+    shell.platform_mut().push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None, "A then B never fires");
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn two_identical_copies_drained_in_one_poll_run_the_action() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("Fresh copy"), "{}", calls[0].2);
+}
+
+#[test]
+fn the_direct_shortcut_runs_on_the_first_copy_when_no_live_selection_reads() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    // No live selection reads back: neither UIA nor classic exposes one
+    // at the cursor, even though the app copied twice.
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible, "no Popup on the Direct shortcut");
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("copied words"),
+        "the Action runs on the first copy: {}",
+        calls[0].2
+    );
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_over_a_password_or_own_window_selection() {
+    for current in [
+        CurrentSelection {
+            text: "copied words".to_string(),
+            end: Some(Point { x: 320, y: 260 }),
+            password: true,
+            own_window: false,
+        },
+        CurrentSelection {
+            text: "copied words".to_string(),
+            end: Some(Point { x: 320, y: 260 }),
+            password: false,
+            own_window: true,
+        },
+    ] {
+        let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+        let mut platform = FakePlatform::new();
+        platform.current = Some(current);
+        platform.cursor = Point { x: 70, y: 80 };
+        platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+        platform.sequence_fired = true;
+        let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+        shell.poll();
+
+        assert_eq!(shell.platform().result_text, None);
+        assert!(chat.calls().is_empty(), "no Action runs");
+    }
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_when_the_focused_selection_differs() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("other words", Point { x: 320, y: 260 }));
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_on_a_sensitive_copy() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), true);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "the drain filter still drops it");
+}
+
+#[test]
 fn the_master_toggle_gates_the_direct_shortcut() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
