@@ -1515,16 +1515,12 @@ impl<P: ShellPlatform> Shell<P> {
         }
         if self.color_picker {
             // The picker's own click must not replay as a selection later.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if !self.settings.auto_popup_enabled {
             // Drop stale releases so re-enabling cannot replay an old drag.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if self.platform.dragging() {
@@ -1535,9 +1531,7 @@ impl<P: ShellPlatform> Shell<P> {
             // Both completion events are dropped: leaving fullscreen
             // cannot replay them, and the selection is never read —
             // the keyboard settle poll below stays silent too.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if let Some(click) = self.platform.take_double_click() {
@@ -1555,17 +1549,21 @@ impl<P: ShellPlatform> Shell<P> {
         self.poll_keyboard_selection();
     }
 
+    /// Drops both completion events and any settle progress, so a
+    /// silenced drag or double-click can never replay later.
+    fn drop_auto_completion_events(&mut self) {
+        self.platform.take_selection_release();
+        self.platform.take_double_click();
+        self.auto_candidate = None;
+    }
+
     /// Shows the automatic Popup for a completed selection, unless an
     /// absolute exclusion applies: empty text, a password field, or one
     /// of the toolkit's own windows. A new selection re-anchors an open
     /// Popup in place; it is never hidden first.
     fn raise_auto_popup(&mut self, current: CurrentSelection, fallback: Point) {
-        if current.password || current.own_window {
-            self.clear_auto_candidate();
-            return;
-        }
         let text = current.text.trim().to_string();
-        if text.is_empty() {
+        if Self::selection_excluded(&current, &text) {
             self.clear_auto_candidate();
             return;
         }
@@ -1599,12 +1597,8 @@ impl<P: ShellPlatform> Shell<P> {
             self.clear_auto_candidate();
             return;
         };
-        if current.password || current.own_window {
-            self.clear_auto_candidate();
-            return;
-        }
         let text = current.text.trim().to_string();
-        if text.is_empty() {
+        if Self::selection_excluded(&current, &text) {
             self.clear_auto_candidate();
             return;
         }
@@ -1637,6 +1631,12 @@ impl<P: ShellPlatform> Shell<P> {
             let fallback = self.platform.cursor();
             self.raise_auto_popup(current, fallback);
         }
+    }
+
+    /// Absolute exclusions for the automatic Popup: a password field,
+    /// one of the toolkit's own windows, or an empty selection.
+    fn selection_excluded(current: &CurrentSelection, text: &str) -> bool {
+        current.password || current.own_window || text.is_empty()
     }
 
     /// Drops settle progress only. The served signature (auto_shown)

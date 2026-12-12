@@ -356,7 +356,9 @@ async fn run_portal_shortcuts(
             }
             _ = &mut tick => {
                 // A lone press fires nothing: only a double press runs
-                // the configured Action.
+                // the configured Action. poll_expiry's return (the
+                // pending press just expired) is discarded: expiry
+                // needs no event, the counter has already forgotten it.
                 let _ = counter.poll_expiry(now_ms());
             }
         }
