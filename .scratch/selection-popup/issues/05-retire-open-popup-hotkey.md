@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] The read-selection hotkey and its simulated-copy read path are gone; its persisted setting is ignored on load
-- [ ] No remaining shortcut opens the Popup: shortcuts execute Actions, selections raise the Popup
-- [ ] Settings copy describes both paths and the fullscreen silence without jargon
-- [ ] Existing tests updated; full suite green
+- [x] The read-selection hotkey and its simulated-copy read path are gone; its persisted setting is ignored on load
+- [x] No remaining shortcut opens the Popup: shortcuts execute Actions, selections raise the Popup
+- [x] Settings copy describes both paths and the fullscreen silence without jargon
+- [x] Existing tests updated; full suite green
