@@ -45,7 +45,7 @@ use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Target, UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target, UiaRead,
 };
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
@@ -365,8 +365,9 @@ pub enum ShellEvent {
 }
 
 /// Polls at which a keyboard selection must stay unchanged before the
-/// Popup opens: the poll runs every 25 ms, so 8 polls settle for ~200 ms.
-const AUTO_SETTLE_POLLS: u32 = 8;
+/// Popup opens: the poll runs every 25 ms, so 5 polls settle for ~125 ms,
+/// inside the 150 ms budget from the selection settling to the Popup.
+const AUTO_SETTLE_POLLS: u32 = 5;
 
 /// A keyboard selection seen unchanged across consecutive polls.
 struct AutoCandidate {
@@ -412,11 +413,18 @@ pub struct Shell<P: ShellPlatform> {
     pending: Option<PendingSelection>,
     auto_candidate: Option<AutoCandidate>,
     /// The selection the automatic Popup currently belongs to; a settled
-    /// keyboard candidate equal to it never re-raises the Popup.
+    /// keyboard candidate equal to it never re-raises the Popup. This
+    /// served signature survives unreadable, own-window, and password
+    /// readings (and with them Action results and fullscreen) until
+    /// the selection text or its end actually changes.
     auto_shown: Option<(String, Option<Point>)>,
     /// True while the shown Popup is the automatic, never-focused one:
     /// only then does an outside press dismiss it by polling.
     auto_popup_open: bool,
+    /// Escape state recorded when the Popup opened and on each poll
+    /// while it is visible: only a press edge after opening dismisses
+    /// it, never a tap that landed before it appeared.
+    escape_was_down: bool,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
     editor_icon: Option<ActionIcon>,
@@ -591,6 +599,7 @@ impl<P: ShellPlatform> Shell<P> {
             auto_candidate: None,
             auto_shown: None,
             auto_popup_open: false,
+            escape_was_down: false,
             inflight: None,
             actions,
             editor_icon: None,
@@ -660,7 +669,9 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::DoubleChordHotkey => self.run_direct_shortcut(),
+            ShellEvent::DoubleChordHotkey => {
+                self.run_direct_shortcut(self.last_clipboard_text.clone())
+            }
             ShellEvent::CaptureHotkey => {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
@@ -1363,9 +1374,14 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
-        self.drain_clipboard_changes();
-        if self.platform.take_sequence_fired() {
-            self.handle(ShellEvent::DoubleChordHotkey);
+        // Snapshot the first copy before draining: a second copy drained
+        // in this same poll must never become the text compared against
+        // the live selection, or A then B would look identical.
+        let sequence_fired = self.platform.take_sequence_fired();
+        let first_copy = self.last_clipboard_text.clone();
+        let first_drained = self.drain_clipboard_changes();
+        if sequence_fired {
+            self.run_direct_shortcut(first_copy.or(first_drained));
         }
         if let Some(pending) = self.pending_ask.take() {
             match pending.receiver.try_recv() {
@@ -1484,25 +1500,26 @@ impl<P: ShellPlatform> Shell<P> {
             self.dismiss_popup();
             return;
         }
-        if self.platform.popup_visible() && self.platform.escape_pressed() {
-            self.dismiss_popup();
-            return;
+        if self.platform.popup_visible() {
+            let escape_now = self.platform.escape_pressed();
+            let escape_edge = escape_now && !self.escape_was_down;
+            self.escape_was_down = escape_now;
+            if escape_edge {
+                self.dismiss_popup();
+                return;
+            }
         }
         if self.selection_mode {
             return;
         }
         if self.color_picker {
             // The picker's own click must not replay as a selection later.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if !self.settings.auto_popup_enabled {
             // Drop stale releases so re-enabling cannot replay an old drag.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if self.platform.dragging() {
@@ -1513,9 +1530,7 @@ impl<P: ShellPlatform> Shell<P> {
             // Both completion events are dropped: leaving fullscreen
             // cannot replay them, and the selection is never read —
             // the keyboard settle poll below stays silent too.
-            self.platform.take_selection_release();
-            self.platform.take_double_click();
-            self.auto_candidate = None;
+            self.drop_auto_completion_events();
             return;
         }
         if let Some(click) = self.platform.take_double_click() {
@@ -1533,18 +1548,22 @@ impl<P: ShellPlatform> Shell<P> {
         self.poll_keyboard_selection();
     }
 
+    /// Drops both completion events and any settle progress, so a
+    /// silenced drag or double-click can never replay later.
+    fn drop_auto_completion_events(&mut self) {
+        self.platform.take_selection_release();
+        self.platform.take_double_click();
+        self.auto_candidate = None;
+    }
+
     /// Shows the automatic Popup for a completed selection, unless an
     /// absolute exclusion applies: empty text, a password field, or one
     /// of the toolkit's own windows. A new selection re-anchors an open
     /// Popup in place; it is never hidden first.
     fn raise_auto_popup(&mut self, current: CurrentSelection, fallback: Point) {
-        if current.password || current.own_window {
-            self.clear_auto_selection();
-            return;
-        }
         let text = current.text.trim().to_string();
-        if text.is_empty() {
-            self.clear_auto_selection();
+        if Self::selection_excluded(&current, &text) {
+            self.clear_auto_candidate();
             return;
         }
         let point = current.end.unwrap_or(fallback);
@@ -1562,6 +1581,9 @@ impl<P: ShellPlatform> Shell<P> {
         });
         self.auto_shown = Some((text, current.end));
         self.auto_popup_open = true;
+        // Baseline: reading Escape here also consumes any press that
+        // landed before the Popup appeared, so it cannot dismiss it.
+        self.escape_was_down = self.platform.escape_pressed();
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, false);
     }
@@ -1571,16 +1593,12 @@ impl<P: ShellPlatform> Shell<P> {
     /// never re-raises it.
     fn poll_keyboard_selection(&mut self) {
         let Some(current) = self.platform.current_selection() else {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         };
-        if current.password || current.own_window {
-            self.clear_auto_selection();
-            return;
-        }
         let text = current.text.trim().to_string();
-        if text.is_empty() {
-            self.clear_auto_selection();
+        if Self::selection_excluded(&current, &text) {
+            self.clear_auto_candidate();
             return;
         }
         let shown = self
@@ -1614,17 +1632,29 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
-    fn clear_auto_selection(&mut self) {
+    /// Absolute exclusions for the automatic Popup: a password field,
+    /// one of the toolkit's own windows, or an empty selection.
+    fn selection_excluded(current: &CurrentSelection, text: &str) -> bool {
+        current.password || current.own_window || text.is_empty()
+    }
+
+    /// Drops settle progress only. The served signature (auto_shown)
+    /// deliberately survives: an own-window, password, empty, or
+    /// unreadable reading is usually just focus passing through a
+    /// result window or fullscreen, after which the same selection
+    /// must not be raised again as if it were new.
+    fn clear_auto_candidate(&mut self) {
         self.auto_candidate = None;
-        self.auto_shown = None;
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in
     /// order: already-seen sequences, our own suppressed writes
     /// (re-copies), producer-excluded content, and text copied while a
     /// password field has focus.
-    fn drain_clipboard_changes(&mut self) {
+    /// Returns the first accepted text drained in this pass, if any.
+    fn drain_clipboard_changes(&mut self) -> Option<String> {
         let mut changed = false;
+        let mut first_text: Option<String> = None;
         while let Some(observation) = self.platform.clipboard_change() {
             if observation.sequence != 0 {
                 if observation.sequence == self.last_clipboard_sequence {
@@ -1649,6 +1679,9 @@ impl<P: ShellPlatform> Shell<P> {
             }
             match &observation.payload {
                 ClipboardPayload::Text(text) => {
+                    if first_text.is_none() {
+                        first_text = Some(text.clone());
+                    }
                     self.last_clipboard_text = Some(text.clone());
                 }
                 _ => self.last_clipboard_text = None,
@@ -1660,6 +1693,7 @@ impl<P: ShellPlatform> Shell<P> {
         if changed && self.platform.bar_visible() && self.query_in_lists_mode() {
             self.display_current();
         }
+        first_text
     }
 
     /// Reads the selection at the point with the documented passes and opens
@@ -1682,16 +1716,20 @@ impl<P: ShellPlatform> Shell<P> {
         self.auto_candidate = None;
         self.auto_shown = None;
         self.auto_popup_open = false;
+        self.escape_was_down = self.platform.escape_pressed();
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, true);
     }
 
     /// Runs the Direct shortcut: the configured Action on the copied text,
     /// with no Popup. The hook carries no payload, so the text comes from
-    /// the last drained Clipboard observation (poll drains before the
-    /// sequence check) and the live selection read, the same UIA-first
-    /// pipeline the Popup used, confirms both copies were identical.
-    fn run_direct_shortcut(&mut self) {
+    /// the first copy drained for this chord (snapshotted before the poll
+    /// drained any second copy). The live selection read, the same
+    /// UIA-first pipeline the Popup used, confirms both copies were
+    /// identical; when it exposes no selection at all, the first copy
+    /// itself is the payload because the hook swallowed the second
+    /// Ctrl+C, leaving the Clipboard holding the first copy.
+    fn run_direct_shortcut(&mut self, first_copy: Option<String>) {
         if !self.settings.auto_popup_enabled {
             return;
         }
@@ -1699,7 +1737,7 @@ impl<P: ShellPlatform> Shell<P> {
             self.last_clipboard_text = None;
             return;
         }
-        let Some(copied) = self.last_clipboard_text.take() else {
+        let Some(copied) = first_copy else {
             return;
         };
         let copied = copied.trim().to_string();
@@ -1707,38 +1745,74 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
         let point = self.platform.cursor();
-        let Some(selection) = selection::read_selection(&mut self.platform, point) else {
-            return;
-        };
-        if selection.text != copied {
+        let current = self.platform.current_selection();
+        if current
+            .as_ref()
+            .is_some_and(|current| current.password || current.own_window)
+        {
             return;
         }
+        let copied = match selection::read_selection(&mut self.platform, point) {
+            Some(selection) => {
+                if selection.text != copied {
+                    return;
+                }
+                copied
+            }
+            None => {
+                // Bounded fallback: only when the live read exposes no
+                // selection. The toggle and fullscreen gates above and
+                // the drain filters (sensitive, password probe) already
+                // applied to this copy; password surfaces and a focused
+                // selection with different text still block it.
+                if self.platform.uia_selection(point) == UiaRead::Password
+                    || self.platform.surface(point) == Surface::Password
+                {
+                    return;
+                }
+                if current.as_ref().is_some_and(|current| {
+                    let text = current.text.trim();
+                    !text.is_empty() && text != copied
+                }) {
+                    return;
+                }
+                copied
+            }
+        };
+        // A keyboard copy leaves the cursor anywhere; anchor at the end
+        // of the live selection when it exposes its rectangle.
+        let anchor = current
+            .as_ref()
+            .and_then(|current| current.end)
+            .unwrap_or(point);
         let Some(index) = self.direct_action_index() else {
+            let notice = format!(
+                "The Direct shortcut Action \"{}\" no longer exists. Choose another Action in Settings.",
+                self.settings.sequences.direct_action
+            );
+            self.result = Some(ActionResult {
+                answer: notice.clone(),
+                selection: None,
+            });
+            self.platform.set_result_status("");
+            self.platform.show_result_at(&notice, false, anchor);
             return;
         };
         self.exit_selection_mode();
-        let target = self.platform.selection_target(point);
+        let target = self.platform.selection_target(anchor);
         self.pending = Some(PendingSelection {
             text: copied,
             target,
-            point,
+            point: anchor,
         });
         self.pending_capture = None;
         self.run_action(index);
     }
 
     /// Catalog index of the configured Direct shortcut Action: the
-    /// stored name first, then Translate when it was renamed or deleted.
+    /// shared catalog resolution, with no fallback Action.
     fn direct_action_index(&self) -> Option<usize> {
-        let target = &self.settings.sequences.direct_action;
-        self.actions
-            .iter()
-            .position(|action| action.name.eq_ignore_ascii_case(target))
-            .or_else(|| {
-                self.actions
-                    .iter()
-                    .position(|action| action.name.eq_ignore_ascii_case("Translate"))
-            })
+        actions::direct_action_index(&self.actions, &self.settings.sequences.direct_action)
     }
 
     fn dismiss_popup(&mut self) {

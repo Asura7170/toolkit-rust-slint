@@ -84,10 +84,10 @@ use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 #[cfg(windows)]
+use crate::selection::CurrentSelection;
+#[cfg(windows)]
 use crate::selection::Target;
-use crate::selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, UiaRead,
-};
+use crate::selection::{ClipboardPayload, Point, ScreenRect, SelectionProbe, Surface, UiaRead};
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 #[cfg(windows)]
 use crate::win_double_chord::SequenceHook;
@@ -1488,11 +1488,13 @@ impl ShellPlatform for Desktop {
                     .collect::<Vec<slint::SharedString>>(),
             )));
         let target = self.settings.get_sequence_action_name().to_string();
-        let index = actions
-            .iter()
-            .position(|action| action.name == target)
-            .unwrap_or(0);
-        self.settings.set_sequence_action_index(index as i32);
+        // -1 when the configured Action no longer exists: Settings shows
+        // no selection instead of pointing at an Action the chord would
+        // not run.
+        let index = crate::actions::direct_action_index(actions, &target)
+            .map(|index| index as i32)
+            .unwrap_or(-1);
+        self.settings.set_sequence_action_index(index);
     }
 
     fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>) {
@@ -2398,17 +2400,30 @@ fn toolkit_window_at(point: Point) -> bool {
 }
 
 /// The Popup's on-screen clamp: a window anchored at the point, pushed
-/// 16 px right and down, then kept inside the work area. The result
+/// 16 px right and down, flipped to the other side of the anchor near
+/// the work area edges, then kept inside that work area. The result
 /// window shares it so an Action's result opens where the Popup was.
 fn anchored_position(at: Point, width: u32, height: u32) -> (i32, i32) {
-    let area = primary_work_area();
-    let x = (at.x + 16)
-        .min(area.x + area.width as i32 - width as i32)
-        .max(area.x);
-    let y = (at.y + 16)
-        .min(area.y + area.height as i32 - height as i32)
-        .max(area.y);
-    (x, y)
+    anchored_position_in(at, width, height, work_area_at(at))
+}
+
+fn anchored_position_in(at: Point, width: u32, height: u32, area: WorkArea) -> (i32, i32) {
+    let width = width as i32;
+    let height = height as i32;
+    let right = area.x + area.width as i32;
+    let bottom = area.y + area.height as i32;
+    let mut x = at.x + 16;
+    if x + width > right {
+        x = at.x - width - 16;
+    }
+    let mut y = at.y + 16;
+    if y + height > bottom {
+        y = at.y - height - 16;
+    }
+    (
+        x.min(right - width).max(area.x),
+        y.min(bottom - height).max(area.y),
+    )
 }
 
 /// The work area of the monitor holding the point, so the Loupe clamps
@@ -2441,6 +2456,87 @@ fn work_area_at(point: Point) -> WorkArea {
         }
     }
     primary_work_area()
+}
+
+#[cfg(not(windows))]
+fn work_area_at(_point: Point) -> WorkArea {
+    primary_work_area()
+}
+
+#[cfg(test)]
+mod anchored_position_tests {
+    use super::anchored_position_in;
+    use crate::selection::Point;
+    use crate::WorkArea;
+
+    fn area(x: i32, y: i32, width: u32, height: u32) -> WorkArea {
+        WorkArea {
+            x,
+            y,
+            width,
+            height,
+        }
+    }
+
+    #[test]
+    fn anchored_inside_the_work_area_sits_down_right_of_the_anchor() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 500, y: 400 }, 200, 100, primary),
+            (516, 416)
+        );
+    }
+
+    #[test]
+    fn anchored_flips_to_the_other_side_of_the_anchor_at_the_right_and_bottom_edges() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 1850, y: 400 }, 200, 100, primary),
+            (1634, 416),
+            "right edge flips left of the anchor"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 500, y: 1030 }, 200, 100, primary),
+            (516, 914),
+            "bottom edge flips above the anchor"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 1850, y: 1030 }, 200, 100, primary),
+            (1634, 914),
+            "bottom-right corner flips both axes"
+        );
+    }
+
+    #[test]
+    fn anchored_stays_inside_the_non_primary_monitor_holding_the_anchor() {
+        let right_monitor = area(1920, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 3000, y: 200 }, 200, 100, right_monitor),
+            (3016, 216),
+            "interior of the second monitor, not clamped to the primary"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 3700, y: 1000 }, 200, 100, right_monitor),
+            (3484, 884),
+            "flipped inside the second monitor at its bottom-right corner"
+        );
+
+        let left_monitor = area(-1920, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: -100, y: 200 }, 200, 100, left_monitor),
+            (-316, 216),
+            "flipped inside the monitor at negative coordinates"
+        );
+    }
+
+    #[test]
+    fn anchored_clamps_a_window_larger_than_the_work_area_to_its_origin() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 100, y: 100 }, 3000, 2000, primary),
+            (0, 0)
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

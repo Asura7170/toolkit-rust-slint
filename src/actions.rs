@@ -82,6 +82,16 @@ pub fn shipped_actions() -> Vec<Action> {
     ]
 }
 
+/// Catalog index of the configured Direct shortcut Action, matched
+/// case-insensitively: the one resolution both Settings and the chord
+/// use. None when the configured Action no longer exists; callers must
+/// not silently substitute another Action for it.
+pub fn direct_action_index(actions: &[Action], configured: &str) -> Option<usize> {
+    actions
+        .iter()
+        .position(|action| action.name.eq_ignore_ascii_case(configured))
+}
+
 pub fn from_text(text: &str) -> Vec<Action> {
     text.lines()
         .filter_map(|line| {
@@ -196,8 +206,8 @@ pub fn validate_svg(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_builtin_icon, load_or_seed, save, shipped_actions, validate_svg, Action, ActionIcon,
-        ActionKind, BUILTIN_ICONS,
+        direct_action_index, is_builtin_icon, load_or_seed, save, shipped_actions, validate_svg,
+        Action, ActionIcon, ActionKind, BUILTIN_ICONS,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -215,6 +225,20 @@ mod tests {
             ActionIcon::Builtin(key) => key,
             ActionIcon::Svg(_) => "",
         }
+    }
+
+    #[test]
+    fn the_direct_action_resolves_case_insensitively_and_never_falls_back() {
+        let actions = shipped_actions();
+
+        assert_eq!(direct_action_index(&actions, "Listen"), Some(0));
+        assert_eq!(direct_action_index(&actions, "summarize"), Some(1));
+        assert_eq!(direct_action_index(&actions, "TRANSLATE"), Some(2));
+        assert_eq!(
+            direct_action_index(&actions, "Renamed away"),
+            None,
+            "an unknown configured name resolves to nothing, not to Translate"
+        );
     }
 
     #[test]

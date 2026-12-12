@@ -9,6 +9,6 @@ Reproduction (2026-12-12, Notepad and Edge): press Escape with nothing open, the
 **Status:** ready-for-agent
 
 - [ ] Escape with no Popup open, then a mouse or double-click selection: the Popup stays until the user dismisses it (3/3 trials, no flash-dismiss)
-- [ ] Escape while the Popup is open still dismisses it, and the existing Escape exits for Selection mode and the color picker keep working
-- [ ] The stale low-bit is consumed or ignored at the source (poll reads the Escape state unconditionally, or drains it while hidden) rather than patched over in the dismissal path
-- [ ] Regression coverage at the Shell seam: Escape pressed and consumed while the Popup is hidden, then a selection raises a Popup that remains open
+- [x] Escape while the Popup is open still dismisses it, and the existing Escape exits for Selection mode and the color picker keep working
+- [x] The stale low-bit is consumed or ignored at the source (poll reads the Escape state unconditionally, or drains it while hidden) rather than patched over in the dismissal path
+- [x] Regression coverage at the Shell seam: Escape pressed and consumed while the Popup is hidden, then a selection raises a Popup that remains open
