@@ -67,8 +67,7 @@ impl Keywords {
 }
 
 /// The Ctrl+C C Direct shortcut: two identical copies run the target
-/// Action on the fresh copy. It is a double chord on Windows and has a
-/// single-chord fallback when disabled.
+/// Action on the fresh copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sequences {
     pub chord: Chord,

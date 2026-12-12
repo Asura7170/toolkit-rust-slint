@@ -130,7 +130,7 @@ pub fn tray_watcher_notice() -> String {
 /// Outcome of one dedicated-chord press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PressOutcome {
-    /// First press: the single binding is deferred until the window ends.
+    /// First press: waiting to see whether a second press follows.
     FirstPending,
     /// Second press inside the window: the double binding fires now.
     DoubleFired,
@@ -165,7 +165,7 @@ impl PressCounter {
     }
 
     /// True once a pending single press has outlived the window; the
-    /// caller then fires the single binding and the press is consumed.
+    /// press is consumed without firing anything.
     pub fn poll_expiry(&mut self, at_ms: u64) -> bool {
         if let Some(since) = self.pending_since {
             if at_ms >= since && at_ms - since > self.window_ms {
@@ -369,11 +369,9 @@ async fn run_portal_shortcuts(
                 }
             }
             _ = &mut tick => {
-                if counter.poll_expiry(now_ms()) {
-                    if events.send(ShellEvent::SelectedTextHotkey).is_err() {
-                        return Ok(());
-                    }
-                }
+                // A lone press fires nothing: only a double press runs
+                // the configured Action.
+                let _ = counter.poll_expiry(now_ms());
             }
         }
     }

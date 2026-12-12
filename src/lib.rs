@@ -111,8 +111,8 @@ pub trait ShellPlatform: SelectionProbe {
     fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String>;
     /// The shell event a registered hotkey id stands for, if any.
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent>;
-    /// Installs or replaces the Ctrl+C C Popup sequence: the low-level keyboard
-    /// hook while enabled, the single-chord fallback while disabled.
+    /// Installs or replaces the Ctrl+C C Popup sequence: the low-level
+    /// keyboard hook while enabled, nothing while disabled.
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String>;
     /// True when the sequence fired since the last poll.
     fn take_sequence_fired(&mut self) -> bool;
@@ -245,7 +245,7 @@ pub enum ShellEvent {
     CaptureDelimited { capture: Capture, at: Point },
     /// The standalone Loupe hotkey fired.
     LoupeHotkey,
-    /// The Ctrl+C C sequence, or its single-chord fallback, fired.
+    /// The Ctrl+C C sequence fired.
     DoubleChordHotkey,
     /// Escape was pressed inside the Bar or the Popup.
     Escape,

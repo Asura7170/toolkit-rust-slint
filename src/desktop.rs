@@ -137,8 +137,6 @@ pub struct Desktop {
     #[cfg(windows)]
     sequence_hook: Option<SequenceHook>,
     #[cfg(windows)]
-    fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
-    #[cfg(windows)]
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
     #[cfg(windows)]
@@ -205,8 +203,6 @@ impl Desktop {
             hotkey_ids: None,
             #[cfg(windows)]
             sequence_hook: None,
-            #[cfg(windows)]
-            fallback_hotkey: None,
             #[cfg(windows)]
             previous_foreground: None,
             icons: HashMap::new(),
@@ -888,13 +884,6 @@ impl ShellPlatform for Desktop {
     }
     #[cfg(windows)]
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
-        if self
-            .fallback_hotkey
-            .as_ref()
-            .is_some_and(|(_, hotkey)| hotkey.id() == id)
-        {
-            return Some(ShellEvent::DoubleChordHotkey);
-        }
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
@@ -914,10 +903,6 @@ impl ShellPlatform for Desktop {
     #[cfg(windows)]
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
         self.sequence_hook = None;
-        if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
-            let _ = manager.unregister_all(&[hotkey]);
-        }
-
         if sequences.enabled {
             let binding = double_chord::binding_for(&sequences.chord, sequences.window_ms)
                 .ok_or_else(|| {
@@ -927,18 +912,6 @@ impl ShellPlatform for Desktop {
                     )
                 })?;
             self.sequence_hook = Some(SequenceHook::install(binding)?);
-        } else {
-            let manager =
-                GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-            let hotkey = chord_hotkey(&sequences.chord)
-                .ok_or_else(|| format!("{} is not a supported key", sequences.chord.to_text()))?;
-            manager.register(hotkey).map_err(|error| {
-                format!(
-                    "{} single-chord fallback: {error}",
-                    sequences.chord.to_text()
-                )
-            })?;
-            self.fallback_hotkey = Some((manager, hotkey));
         }
         Ok(())
     }
