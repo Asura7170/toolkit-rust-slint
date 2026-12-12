@@ -10,6 +10,8 @@ pub mod emoji;
 pub mod history;
 pub mod hotkeys;
 pub mod library;
+pub mod linux_portal;
+pub mod linux_programs;
 pub mod llm;
 pub mod loupe;
 pub mod ocr;
@@ -309,6 +311,8 @@ pub enum ShellEvent {
     ResultReplace,
     /// The result window was closed.
     ResultClosed,
+    /// A platform notice shown in the result window.
+    Notice(String),
     /// The resident tick: foreground-window tracking and download refreshes.
     Tick,
     /// Quit was requested from the tray.
@@ -915,6 +919,14 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::ResultClosed => {
                 self.platform.hide_result();
                 self.result = None;
+            }
+            ShellEvent::Notice(text) => {
+                self.result = Some(ActionResult {
+                    answer: text.clone(),
+                    selection: None,
+                });
+                self.platform.set_result_status("");
+                self.platform.show_result(&text, false);
             }
             ShellEvent::Tick => {
                 self.poll_foreground();

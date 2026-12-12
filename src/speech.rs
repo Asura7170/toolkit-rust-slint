@@ -582,7 +582,7 @@ fn play_mp3(_bytes: &[u8]) -> Result<(), String> {
     Err("Audio playback is not available on this platform.".to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(all(not(windows), not(target_os = "linux")))]
 fn synthesize_online(_voice: &str, _text: &str) -> Result<Vec<u8>, String> {
     Err("The online speech service is not available on this platform.".to_string())
 }

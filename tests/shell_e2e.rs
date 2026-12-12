@@ -3222,3 +3222,45 @@ fn escape_cancels_color_picking_without_copying() {
     assert!(!shell.platform().picker);
     assert!(!shell.platform().loupe_visible);
 }
+#[test]
+fn a_portal_capture_image_flows_through_ocr_to_the_result() {
+    let image = image::RgbaImage::from_pixel(2, 1, image::Rgba([9, 8, 7, 255]));
+    let mut png = Vec::new();
+    image
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .expect("png");
+    let capture = toolkit::linux_portal::capture_from_png(&png).expect("a Capture");
+    let ocr = FakeOcr::new("Portal line.");
+    let mut shell = Shell::new(FakePlatform::new()).with_ocr_engine(ocr.clone());
+
+    shell.handle(ShellEvent::CaptureDelimited {
+        capture: capture.clone(),
+        at: Point { x: 0, y: 0 },
+    });
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["OCR", "Translate", "Copy image", "Listen"]
+    );
+
+    shell.handle(ShellEvent::PopupAction(0));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Portal line.")
+    });
+
+    assert_eq!(ocr.calls()[0].1, capture, "the portal Capture reaches OCR");
+}
+
+#[test]
+fn a_portal_notice_is_shown_in_the_result_window() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::Notice(
+        toolkit::linux_portal::unavailable_notice("the Loupe"),
+    ));
+
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("the Loupe is unavailable on this desktop")
+    );
+}
