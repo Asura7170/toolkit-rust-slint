@@ -1376,7 +1376,7 @@ fn an_unconfigured_llm_explains_itself_in_the_anchored_result_window() {
     platform.cursor = Point { x: 150, y: 90 };
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     let text = shell
@@ -1407,7 +1407,7 @@ fn a_request_that_never_answers_replaces_the_waiting_window_instead_of_hanging()
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert_eq!(
         shell.platform().result_text.as_deref(),
@@ -1447,7 +1447,7 @@ fn unavailable_voice_explains_itself_in_the_anchored_result_window() {
     platform.cursor = Point { x: 90, y: 60 };
     let mut shell = shell_with_speaker_on(platform, speaker);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
 
     assert!(
