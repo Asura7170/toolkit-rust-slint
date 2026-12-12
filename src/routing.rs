@@ -329,8 +329,8 @@ impl Router {
                 Box::new(Durations),
                 Box::new(Calculator),
                 Box::new(Emojis),
-                Box::new(crate::lists::ClipboardProvider(lists.clone())),
-                Box::new(crate::lists::CaptureProvider(lists)),
+                Box::new(crate::lists::StoredListsProvider::new(lists.clone(), Mode::Clipboard)),
+                Box::new(crate::lists::StoredListsProvider::new(lists, Mode::Capture)),
             ],
         )
     }
