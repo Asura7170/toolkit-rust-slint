@@ -18,6 +18,8 @@ pub const ONLINE_TIMEOUT: Duration = Duration::from_secs(20);
 pub enum ProviderKind {
     Sapi,
     Online,
+    /// The local system voice through Speech Dispatcher (Linux).
+    Local,
 }
 
 impl ProviderKind {
@@ -25,6 +27,7 @@ impl ProviderKind {
         match self {
             Self::Sapi => "sapi",
             Self::Online => "online",
+            Self::Local => "local",
         }
     }
 
@@ -32,6 +35,7 @@ impl ProviderKind {
         match self {
             Self::Sapi => "Microsoft SAPI",
             Self::Online => "Online (Edge)",
+            Self::Local => "Local (Speech Dispatcher)",
         }
     }
 
@@ -39,30 +43,25 @@ impl ProviderKind {
         match value.trim() {
             "sapi" => Some(Self::Sapi),
             "online" => Some(Self::Online),
+            "local" => Some(Self::Local),
             _ => None,
         }
     }
 
-    pub fn other(self) -> Self {
-        match self {
-            Self::Sapi => Self::Online,
-            Self::Online => Self::Sapi,
-        }
-    }
-
-    /// The position in the Settings provider list: SAPI first, online second.
+    /// The position in the Settings provider list: SAPI, online, local.
     pub fn index(self) -> usize {
         match self {
             Self::Sapi => 0,
             Self::Online => 1,
+            Self::Local => 2,
         }
     }
 
     pub fn from_index(index: usize) -> Self {
-        if index == 1 {
-            Self::Online
-        } else {
-            Self::Sapi
+        match index {
+            1 => Self::Online,
+            2 => Self::Local,
+            _ => Self::Sapi,
         }
     }
 }
@@ -83,6 +82,7 @@ pub struct SpeechSettings {
     pub provider: ProviderKind,
     pub sapi_voice: String,
     pub online_voice: String,
+    pub local_voice: String,
 }
 
 impl Default for SpeechSettings {
@@ -95,6 +95,7 @@ impl Default for SpeechSettings {
             },
             sapi_voice: String::new(),
             online_voice: String::new(),
+            local_voice: String::new(),
         }
     }
 }
@@ -104,6 +105,7 @@ impl SpeechSettings {
         match provider {
             ProviderKind::Sapi => &self.sapi_voice,
             ProviderKind::Online => &self.online_voice,
+            ProviderKind::Local => &self.local_voice,
         }
     }
 
@@ -111,6 +113,7 @@ impl SpeechSettings {
         match provider {
             ProviderKind::Sapi => self.sapi_voice = voice,
             ProviderKind::Online => self.online_voice = voice,
+            ProviderKind::Local => self.local_voice = voice,
         }
     }
 }
@@ -222,8 +225,9 @@ impl SpeechEngine {
         Self { backends }
     }
 
-    /// SAPI is the Windows default; online voices are the fallback there and
-    /// the only provider elsewhere until the Linux speech ticket lands.
+    /// SAPI is the Windows default; online voices are the fallback there.
+    /// Elsewhere online voices lead and the local Speech Dispatcher
+    /// voice follows.
     pub fn platform(settings_path: Option<&Path>) -> Self {
         let cache = settings_path.map(|path| path.with_file_name("online_voices.tsv"));
         let online: Arc<dyn SpeechBackend> = Arc::new(OnlineBackend::new(ONLINE_TIMEOUT, cache));
@@ -236,7 +240,13 @@ impl SpeechEngine {
         }
         #[cfg(not(windows))]
         {
-            Self::new(vec![(ProviderKind::Online, online)])
+            Self::new(vec![
+                (ProviderKind::Online, online),
+                (
+                    ProviderKind::Local,
+                    Arc::new(SpeechDispatcherBackend::new(find_spd_say(&path_dirs()))),
+                ),
+            ])
         }
     }
 
@@ -254,14 +264,24 @@ impl Speaker for SpeechEngine {
         }
 
         let mut attempts = Vec::new();
-        for provider in [settings.provider, settings.provider.other()] {
-            let Some(backend) = self.backend(provider) else {
-                attempts.push(format!(
-                    "{} is not available on this platform",
-                    provider.label()
-                ));
-                continue;
-            };
+        // The configured provider first, then every other registered
+        // backend in registration order (on Linux: Online, then Local).
+        let mut order: Vec<ProviderKind> = Vec::new();
+        match self.backend(settings.provider) {
+            Some(_) => order.push(settings.provider),
+            None => attempts.push(format!(
+                "{} is not available on this platform",
+                settings.provider.label()
+            )),
+        }
+        order.extend(
+            self.backends
+                .iter()
+                .map(|(kind, _)| *kind)
+                .filter(|kind| *kind != settings.provider),
+        );
+        for provider in order {
+            let backend = self.backend(provider).expect("a registered provider");
             match backend.speak(settings.voice_for(provider), text) {
                 Ok(()) => return Ok(()),
                 Err(error) => attempts.push(format!("{}: {error}", provider.label())),
@@ -587,6 +607,128 @@ fn synthesize_online(_voice: &str, _text: &str) -> Result<Vec<u8>, String> {
     Err("The online speech service is not available on this platform.".to_string())
 }
 
+/// Finds the Speech Dispatcher client in the given PATH directories.
+pub(crate) fn find_spd_say(dirs: &[PathBuf]) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join("spd-say"))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The PATH directories of this process, for the spd-say lookup.
+#[cfg(not(windows))]
+fn path_dirs() -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .map(|value| std::env::split_paths(&value).collect())
+        .unwrap_or_default()
+}
+
+/// Parses `spd-say -L` output: one "language voice-type" per line, the
+/// voice type being a word ending in a digit (male1, female2). Anything
+/// less clean falls back to the single default voice, which needs no
+/// voice type and always speaks through the system default.
+pub(crate) fn parse_spd_voices(output: &str) -> Vec<Voice> {
+    let mut voices = Vec::new();
+    for line in output.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some((voice_type, name)) = tokens.split_last() else {
+            continue;
+        };
+        let looks_like_type = voice_type
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .count()
+            > 0
+            && voice_type
+                .chars()
+                .take_while(|c| c.is_ascii_alphabetic())
+                .count()
+                == voice_type.len()
+                - voice_type
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_digit())
+                    .count()
+            && !name.is_empty();
+        if !looks_like_type {
+            return vec![default_local_voice()];
+        }
+        voices.push(Voice {
+            id: (*voice_type).to_string(),
+            name: name.join(" "),
+        });
+    }
+    if voices.is_empty() {
+        vec![default_local_voice()]
+    } else {
+        voices
+    }
+}
+
+fn default_local_voice() -> Voice {
+    Voice {
+        id: String::new(),
+        name: "Default voice".to_string(),
+    }
+}
+
+/// Speech Dispatcher through the spd-say binary: no shell, the text is
+/// one argument per sentence chunk, and chunks reuse the online split.
+#[cfg(not(windows))]
+struct SpeechDispatcherBackend {
+    program: Option<PathBuf>,
+}
+
+#[cfg(not(windows))]
+impl SpeechDispatcherBackend {
+    fn new(program: Option<PathBuf>) -> Self {
+        Self { program }
+    }
+
+    fn program(&self) -> Result<&Path, String> {
+        self.program
+            .as_deref()
+            .ok_or_else(|| "Speech Dispatcher (spd-say) is not installed".to_string())
+    }
+}
+
+#[cfg(not(windows))]
+impl SpeechBackend for SpeechDispatcherBackend {
+    fn voices(&self) -> Result<Vec<Voice>, String> {
+        let output = std::process::Command::new(self.program()?)
+            .arg("-L")
+            .output()
+            .map_err(|error| format!("Speech Dispatcher could not be run: {error}"))?;
+        if !output.status.success() {
+            return Err("Speech Dispatcher could not list its voices".to_string());
+        }
+        Ok(parse_spd_voices(&String::from_utf8_lossy(&output.stdout)))
+    }
+
+    fn speak(&self, voice: &str, text: &str) -> Result<(), String> {
+        let program = self.program()?;
+        for chunk in split_text(text, ONLINE_CHUNK_CHARS) {
+            let mut command = std::process::Command::new(program);
+            command.arg("-w");
+            if !voice.is_empty() {
+                command.arg("-t").arg(voice);
+            }
+            let status = command
+                .arg("--")
+                .arg(&chunk)
+                .status()
+                .map_err(|error| format!("Speech Dispatcher could not be run: {error}"))?;
+            if !status.success() {
+                return Err(format!(
+                    "Speech Dispatcher failed to speak (exit {})",
+                    status.code().unwrap_or(-1)
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -860,6 +1002,70 @@ mod tests {
 
         assert!(notice.contains("Microsoft SAPI"), "{notice}");
         assert!(notice.contains("not available"), "{notice}");
+    }
+
+    #[test]
+    fn spd_say_is_found_in_an_injected_path_dir_only_when_present() {
+        use super::find_spd_say;
+        let dir = std::env::temp_dir().join(format!("toolkit-spd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        assert_eq!(find_spd_say(std::slice::from_ref(&dir)), None);
+        std::fs::write(dir.join("spd-say"), b"fake").expect("fake spd-say");
+        assert_eq!(
+            find_spd_say(&[std::path::PathBuf::from("/nonexistent"), dir.clone()]),
+            Some(dir.join("spd-say"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spd_say_voice_listing_parses_cleanly_or_falls_back_to_one_default() {
+        use super::parse_spd_voices;
+        let listing = "English (US)                         male1\nEnglish (GB)                         female1\n";
+        let voices = parse_spd_voices(listing);
+        assert_eq!(voices.len(), 2);
+        assert_eq!((voices[0].id.as_str(), voices[0].name.as_str()), ("male1", "English (US)"));
+        assert_eq!((voices[1].id.as_str(), voices[1].name.as_str()), ("female1", "English (GB)"));
+        for garbage in ["", "male1\n", "no voices here at all today\n"] {
+            let voices = parse_spd_voices(garbage);
+            assert_eq!(voices.len(), 1, "{garbage:?}");
+            assert_eq!(voices[0].id, "", "the single default voice needs no voice type");
+        }
+    }
+
+    #[test]
+    fn a_failing_online_provider_falls_back_to_the_local_one() {
+        let online = FakeBackend::failing("the service did not answer");
+        let local = FakeBackend::speaking();
+        let engine = SpeechEngine::new(vec![
+            (ProviderKind::Online, online.clone()),
+            (ProviderKind::Local, local.clone()),
+        ]);
+
+        engine
+            .speak(&speech_settings(ProviderKind::Online), "Read this.")
+            .expect("the local fallback speaks");
+
+        assert_eq!(online.calls(), ["Read this."]);
+        assert_eq!(local.calls(), ["Read this."]);
+    }
+
+    #[test]
+    fn total_failure_on_linux_names_online_and_local() {
+        let online = FakeBackend::failing("the service did not answer");
+        let local = FakeBackend::failing("Speech Dispatcher (spd-say) is not installed");
+        let engine = SpeechEngine::new(vec![
+            (ProviderKind::Online, online),
+            (ProviderKind::Local, local),
+        ]);
+
+        let notice = engine
+            .speak(&speech_settings(ProviderKind::Online), "Read this.")
+            .expect_err("neither provider can speak");
+
+        assert!(notice.contains("Online (Edge)"), "{notice}");
+        assert!(notice.contains("Speech Dispatcher"), "{notice}");
+        assert!(notice.contains("not installed"), "{notice}");
     }
 
     #[test]

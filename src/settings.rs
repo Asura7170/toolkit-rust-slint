@@ -180,6 +180,10 @@ impl Settings {
                     settings.speech.online_voice = value.to_string();
                     continue;
                 }
+                "local_voice" => {
+                    settings.speech.local_voice = value.to_string();
+                    continue;
+                }
                 "capture_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.capture = chord;
@@ -254,7 +258,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -272,6 +276,7 @@ impl Settings {
             self.speech.provider.key(),
             self.speech.sapi_voice,
             self.speech.online_voice,
+            self.speech.local_voice,
             self.ocr_model.as_str(),
             self.clipboard_cap,
             self.capture_cap,
@@ -556,6 +561,7 @@ mod tests {
                 provider: crate::speech::ProviderKind::Online,
                 sapi_voice: "Microsoft Zira Desktop - English (United States)".to_string(),
                 online_voice: "Microsoft Elvira Online (Natural) - Spanish (Spain)".to_string(),
+                local_voice: "female1".to_string(),
             },
             ..Settings::default()
         };
