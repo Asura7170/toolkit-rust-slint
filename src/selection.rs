@@ -93,6 +93,8 @@ pub struct CurrentSelection {
     pub text: String,
     pub end: Option<Point>,
     pub password: bool,
+    /// True when the selection lives in one of the toolkit's own windows.
+    pub own_window: bool,
 }
 
 /// The raw platform operations the selection pipeline needs. The real

@@ -44,7 +44,7 @@ use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
-use selection::{ClipboardPayload, Point, SelectionProbe, Target, UiaRead};
+use selection::{ClipboardPayload, CurrentSelection, Point, SelectionProbe, Target, UiaRead};
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
 
@@ -346,6 +346,17 @@ pub enum ShellEvent {
     Quit,
 }
 
+/// Polls at which a keyboard selection must stay unchanged before the
+/// Popup opens: the poll runs every 25 ms, so 8 polls settle for ~200 ms.
+const AUTO_SETTLE_POLLS: u32 = 8;
+
+/// A keyboard selection seen unchanged across consecutive polls.
+struct AutoCandidate {
+    text: String,
+    end: Option<Point>,
+    seen: u32,
+}
+
 #[derive(Clone)]
 struct PendingSelection {
     text: String,
@@ -381,6 +392,10 @@ pub struct Shell<P: ShellPlatform> {
     loupe_probe: Option<Point>,
     loupe_text: bool,
     pending: Option<PendingSelection>,
+    auto_candidate: Option<AutoCandidate>,
+    /// The selection the automatic Popup currently belongs to; a settled
+    /// keyboard candidate equal to it never re-raises the Popup.
+    auto_shown: Option<(String, Option<Point>)>,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
     editor_icon: Option<ActionIcon>,
@@ -546,6 +561,8 @@ impl<P: ShellPlatform> Shell<P> {
             loupe_probe: None,
             loupe_text: false,
             pending: None,
+            auto_candidate: None,
+            auto_shown: None,
             inflight: None,
             actions,
             editor_icon: None,
@@ -1387,9 +1404,10 @@ impl<P: ShellPlatform> Shell<P> {
         self.refresh_loupe();
     }
 
-    /// Raises the Popup for a mouse selection that just ended, when the
-    /// master toggle is on. The platform query is read-only and runs only
-    /// on a release — never mid-drag and never on a timer.
+    /// Raises the Popup when a text selection completes, when the master
+    /// toggle is on: a mouse selection on button release, or a keyboard
+    /// selection that stopped changing for the settle interval. The
+    /// platform query is read-only — never mid-drag, never a copy.
     fn poll_auto_popup(&mut self) {
         if self.selection_mode {
             return;
@@ -1397,39 +1415,111 @@ impl<P: ShellPlatform> Shell<P> {
         if self.color_picker {
             // The picker's own click must not replay as a selection later.
             self.platform.take_selection_release();
+            self.auto_candidate = None;
             return;
         }
         if !self.settings.auto_popup_enabled {
             // Drop stale releases so re-enabling cannot replay an old drag.
             self.platform.take_selection_release();
+            self.auto_candidate = None;
             return;
         }
         if self.platform.dragging() {
+            self.auto_candidate = None;
             return;
         }
-        let Some(release) = self.platform.take_selection_release() else {
+        if let Some(release) = self.platform.take_selection_release() {
+            if let Some(current) = self.platform.current_selection() {
+                self.raise_auto_popup(current, release);
+            }
             return;
-        };
-        let Some(current) = self.platform.current_selection() else {
-            return;
-        };
-        if current.password {
+        }
+        self.poll_keyboard_selection();
+    }
+
+    /// Shows the automatic Popup for a completed selection, unless an
+    /// absolute exclusion applies: empty text, a password field, or one
+    /// of the toolkit's own windows. A new selection re-anchors an open
+    /// Popup in place; it is never hidden first.
+    fn raise_auto_popup(&mut self, current: CurrentSelection, fallback: Point) {
+        if current.password || current.own_window {
+            self.clear_auto_selection();
             return;
         }
         let text = current.text.trim().to_string();
         if text.is_empty() {
+            self.clear_auto_selection();
             return;
         }
-        let point = current.end.unwrap_or(release);
+        let point = current.end.unwrap_or(fallback);
         let target = self.platform.selection_target(point);
         self.pending = Some(PendingSelection {
-            text,
+            text: text.clone(),
             target,
             point,
         });
         self.pending_capture = None;
+        self.auto_candidate = Some(AutoCandidate {
+            text: text.clone(),
+            end: current.end,
+            seen: AUTO_SETTLE_POLLS,
+        });
+        self.auto_shown = Some((text, current.end));
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point);
+    }
+
+    /// Counts a keyboard selection across polls and raises the Popup once
+    /// it stops changing. The selection the Popup already belongs to
+    /// never re-raises it.
+    fn poll_keyboard_selection(&mut self) {
+        let Some(current) = self.platform.current_selection() else {
+            self.clear_auto_selection();
+            return;
+        };
+        if current.password || current.own_window {
+            self.clear_auto_selection();
+            return;
+        }
+        let text = current.text.trim().to_string();
+        if text.is_empty() {
+            self.clear_auto_selection();
+            return;
+        }
+        let shown = self
+            .auto_shown
+            .as_ref()
+            .is_some_and(|(shown_text, shown_end)| {
+                *shown_text == text && *shown_end == current.end
+            });
+        match &mut self.auto_candidate {
+            Some(candidate) if candidate.text == text && candidate.end == current.end => {
+                candidate.seen = candidate.seen.saturating_add(1);
+            }
+            _ => {
+                self.auto_candidate = Some(AutoCandidate {
+                    text,
+                    end: current.end,
+                    seen: 1,
+                });
+            }
+        }
+        if shown {
+            return;
+        }
+        if self
+            .auto_candidate
+            .as_ref()
+            .is_some_and(|candidate| candidate.seen >= AUTO_SETTLE_POLLS)
+        {
+            let fallback = self.platform.cursor();
+            self.raise_auto_popup(current, fallback);
+        }
+    }
+
+    fn clear_auto_selection(&mut self) {
+        self.auto_candidate = None;
+        self.auto_shown = None;
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in
@@ -1500,6 +1590,7 @@ impl<P: ShellPlatform> Shell<P> {
 
     fn dismiss_popup(&mut self) {
         self.platform.hide_popup();
+        self.auto_candidate = None;
         self.pending = None;
         self.pending_capture = None;
         self.exit_selection_mode();

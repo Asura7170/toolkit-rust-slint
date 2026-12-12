@@ -20,8 +20,8 @@ use windows::Win32::System::Ole::{
     SafeArrayUnaccessData,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
-    UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
@@ -496,12 +496,13 @@ unsafe fn focused_probe(uia: &IUIAutomation) -> Option<CurrentSelection> {
                 text: String::new(),
                 end: None,
                 password: true,
+                own_window: is_own_window(&element),
             });
         }
         if let Ok(pattern) =
             element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
         {
-            return selection_from_pattern(&pattern);
+            return selection_from_pattern(&pattern, is_own_window(&element));
         }
         let Some(walker) = walker.as_ref() else {
             break;
@@ -514,7 +515,23 @@ unsafe fn focused_probe(uia: &IUIAutomation) -> Option<CurrentSelection> {
     None
 }
 
-unsafe fn selection_from_pattern(pattern: &IUIAutomationTextPattern) -> Option<CurrentSelection> {
+/// True when the element's window belongs to this process (Bar, Settings).
+unsafe fn is_own_window(element: &IUIAutomationElement) -> bool {
+    let Ok(handle) = element.CurrentNativeWindowHandle() else {
+        return false;
+    };
+    if handle.0.is_null() {
+        return false;
+    }
+    let mut process = 0u32;
+    GetWindowThreadProcessId(handle.0 as HWND, &mut process);
+    process == std::process::id()
+}
+
+unsafe fn selection_from_pattern(
+    pattern: &IUIAutomationTextPattern,
+    own_window: bool,
+) -> Option<CurrentSelection> {
     let ranges = pattern.GetSelection().ok()?;
     let mut text = String::new();
     let mut last: Option<IUIAutomationTextRange> = None;
@@ -535,6 +552,7 @@ unsafe fn selection_from_pattern(pattern: &IUIAutomationTextPattern) -> Option<C
         text,
         end,
         password: false,
+        own_window,
     })
 }
 
