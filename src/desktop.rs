@@ -166,7 +166,6 @@ impl Desktop {
         let result = ResultWindow::new()?;
         let settings = Settings::new()?;
         let tray = Tray::new()?;
-        #[cfg(target_os = "linux")]
         if let Err(error) = tray.show() {
             eprintln!("could not show the tray icon: {error}");
         }
