@@ -4,6 +4,7 @@ pub fn evaluate(input: &str) -> Option<String> {
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
+        depth: 0,
     };
     parser.skip_whitespace();
     let value = parser.expression()?;
@@ -37,7 +38,12 @@ fn format_number(value: f64) -> String {
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    depth: usize,
 }
+
+/// Deeply nested input (thousands of parentheses or unary signs from a paste)
+/// must be rejected, not overflow the stack of the resident process.
+const MAX_DEPTH: usize = 100;
 
 impl Parser<'_> {
     fn expression(&mut self) -> Option<f64> {
@@ -81,15 +87,23 @@ impl Parser<'_> {
         match self.peek() {
             Some(b'+') => {
                 self.pos += 1;
-                self.factor()
+                self.enter()?;
+                let value = self.factor();
+                self.depth -= 1;
+                value
             }
             Some(b'-') => {
                 self.pos += 1;
-                self.factor().map(|value| -value)
+                self.enter()?;
+                let value = self.factor();
+                self.depth -= 1;
+                value.map(|value| -value)
             }
             Some(b'(') => {
                 self.pos += 1;
+                self.enter()?;
                 let value = self.expression()?;
+                self.depth -= 1;
                 self.skip_whitespace();
                 if self.peek() != Some(b')') {
                     return None;
@@ -100,6 +114,14 @@ impl Parser<'_> {
             Some(byte) if byte.is_ascii_digit() || byte == b'.' => self.number(),
             _ => None,
         }
+    }
+
+    fn enter(&mut self) -> Option<()> {
+        if self.depth >= MAX_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        Some(())
     }
 
     fn number(&mut self) -> Option<f64> {
@@ -165,6 +187,16 @@ mod tests {
         assert_eq!(evaluate("alert(1)"), None);
         assert_eq!(evaluate("1/0"), None);
         assert_eq!(evaluate(""), None);
+    }
+
+    #[test]
+    fn deeply_nested_input_is_rejected_instead_of_overflowing() {
+        let parens = "(".repeat(10_000) + "1" + &")".repeat(10_000);
+        assert_eq!(evaluate(&parens), None);
+        let unary = "-".repeat(10_000) + "1";
+        assert_eq!(evaluate(&unary), None);
+        let shallow = "(".repeat(50) + "1" + &")".repeat(50);
+        assert_eq!(evaluate(&shallow).as_deref(), Some("1"));
     }
 
     #[test]

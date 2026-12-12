@@ -240,11 +240,14 @@ pub fn preview(text: &str) -> String {
         return "(empty text)".to_string();
     }
     const LIMIT: usize = 60;
-    if first.chars().count() > LIMIT {
-        let elided: String = first.chars().take(LIMIT).collect();
+    // Take at most LIMIT + 1 chars: counting a huge single-line entry whole
+    // would scan it on every repaint for nothing.
+    let mut chars = first.chars();
+    let elided: String = chars.by_ref().take(LIMIT).collect();
+    if chars.next().is_some() {
         format!("{elided}\u{2026}")
     } else {
-        first.to_string()
+        elided
     }
 }
 

@@ -31,7 +31,12 @@ pub fn parse_duration_seconds(query: &str) -> Option<u64> {
     }
 
     let seconds = total.round();
-    (seconds >= 1.0 && seconds <= u64::MAX as f64).then_some(seconds as u64)
+    // Cap at a year: past that the countdown cannot be represented, and the
+    // Bar must not offer a Timer that then silently fails to start.
+    const MAX_SECONDS: f64 = 366.0 * 24.0 * 60.0 * 60.0;
+    (1.0..=MAX_SECONDS)
+        .contains(&seconds)
+        .then_some(seconds as u64)
 }
 
 /// A countdown that expires at a deadline; the resident loop checks it.
@@ -68,6 +73,13 @@ mod tests {
     fn combined_durations_add_up() {
         assert_eq!(parse_duration_seconds("1h30m"), Some(5_400));
         assert_eq!(parse_duration_seconds("2m30s"), Some(150));
+    }
+
+    #[test]
+    fn absurd_durations_are_rejected() {
+        assert_eq!(parse_duration_seconds("8784h"), Some(31_622_400));
+        assert_eq!(parse_duration_seconds("8785h"), None);
+        assert_eq!(parse_duration_seconds("18446744073709551615s"), None);
     }
 
     #[test]

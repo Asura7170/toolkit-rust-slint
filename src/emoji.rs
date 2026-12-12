@@ -360,7 +360,12 @@ pub static EMOJIS: &[Emoji] = &[
 /// substrings. A keyword match ranks like a name prefix.
 pub fn search(query: &str, limit: usize) -> Vec<&'static Emoji> {
     let query = query.trim().to_lowercase();
-    let tokens: Vec<&str> = query.split_whitespace().collect();
+    // Repeated or pasted tokens must not multiply the scan: dedupe and cap
+    // how many distinct words a single search scores.
+    let mut tokens: Vec<&str> = query.split_whitespace().collect();
+    tokens.sort_unstable();
+    tokens.dedup();
+    tokens.truncate(16);
     if tokens.is_empty() {
         return Vec::new();
     }
@@ -445,6 +450,14 @@ mod tests {
         assert_eq!(search("thumb", 3)[0].glyph, "👍");
         assert_eq!(search("smile", 3)[0].glyph, "😀");
         assert!(!search("check", 5).is_empty());
+    }
+
+    #[test]
+    fn repeated_tokens_do_not_change_the_results() {
+        let query = "heart ".repeat(5_000);
+        let repeated: Vec<&str> = search(&query, 5).iter().map(|emoji| emoji.name).collect();
+        let single: Vec<&str> = search("heart", 5).iter().map(|emoji| emoji.name).collect();
+        assert_eq!(repeated, single);
     }
 
     #[test]

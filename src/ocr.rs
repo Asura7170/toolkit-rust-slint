@@ -172,7 +172,11 @@ impl OcrEngine for UnavailableOcr {
 }
 
 /// The real PP-OCRv6 engine through oar-ocr on statically linked ONNX Runtime.
-pub struct OarOcrEngine;
+pub struct OarOcrEngine {
+    /// Built sessions, one size at a time: building ONNX sessions on every
+    /// Capture is the dominant OCR cost, so build once and reuse.
+    cached: std::sync::Mutex<Option<(OcrModel, oar_ocr::oarocr::OAROCR)>>,
+}
 
 const SMALL_DET: &[u8] = include_bytes!("../assets/ocr/pp-ocrv6_small_det.onnx");
 const SMALL_REC: &[u8] = include_bytes!("../assets/ocr/pp-ocrv6_small_rec.onnx");
@@ -180,19 +184,12 @@ const SMALL_DICT: &str = include_str!("../assets/ocr/ppocrv6_dict.txt");
 
 impl OarOcrEngine {
     pub fn new() -> Self {
-        Self
+        Self {
+            cached: std::sync::Mutex::new(None),
+        }
     }
-}
 
-impl Default for OarOcrEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl OcrEngine for OarOcrEngine {
-    fn recognize(&self, capture: &Capture, model: OcrModel) -> Result<String, OcrError> {
-        let image = capture_to_rgb(capture)?;
+    fn build(model: OcrModel) -> Result<oar_ocr::oarocr::OAROCR, OcrError> {
         let builder = match model {
             OcrModel::Small => {
                 oar_ocr::oarocr::OAROCRBuilder::new(SMALL_DET, SMALL_REC, PathBuf::new())
@@ -213,9 +210,29 @@ impl OcrEngine for OarOcrEngine {
                 oar_ocr::oarocr::OAROCRBuilder::pp_ocrv6(oar_ocr::oarocr::PpOcrV6Size::Medium)
             }
         };
-        let ocr = builder
+        builder
             .build()
-            .map_err(|error| OcrError::Engine(error.to_string()))?;
+            .map_err(|error| OcrError::Engine(error.to_string()))
+    }
+}
+
+impl Default for OarOcrEngine {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl OcrEngine for OarOcrEngine {
+    fn recognize(&self, capture: &Capture, model: OcrModel) -> Result<String, OcrError> {
+        let image = capture_to_rgb(capture)?;
+        let mut cached = self
+            .cached
+            .lock()
+            .expect("the OCR engine cache mutex is poisoned");
+        if cached.as_ref().map(|(cached_model, _)| *cached_model) != Some(model) {
+            *cached = Some((model, Self::build(model)?));
+        }
+        let ocr = &cached.as_ref().expect("the engine was just built").1;
         let mut pages = ocr
             .predict_with_rows(vec![image])
             .map_err(|error| OcrError::Engine(error.to_string()))?;

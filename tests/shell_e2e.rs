@@ -27,6 +27,7 @@ struct FakePlatform {
     speech_voices: Vec<String>,
     speech_selected: Option<String>,
     speech_status: String,
+    favorite_error: String,
     work_area: WorkArea,
     hotkey_error: Option<String>,
     hotkey_registered: bool,
@@ -60,6 +61,7 @@ struct FakePlatform {
     loupe_visible: bool,
     loupe_positions: Vec<Point>,
     loupe_readout: bool,
+    loupe_suppressed: bool,
     picker: bool,
     click: Option<Point>,
     pixel: (u8, u8, u8),
@@ -106,6 +108,7 @@ impl FakePlatform {
             settings_visible: false,
             settings_shown: None,
             llm_status: Vec::new(),
+            favorite_error: String::new(),
             speech_voices: Vec::new(),
             speech_selected: None,
             speech_status: String::new(),
@@ -147,6 +150,7 @@ impl FakePlatform {
             loupe_visible: false,
             loupe_positions: Vec::new(),
             loupe_readout: false,
+            loupe_suppressed: false,
             picker: false,
             click: None,
             pixel: (0, 0, 0),
@@ -293,10 +297,14 @@ impl ShellPlatform for FakePlatform {
         self.popup_visible
     }
 
-    fn show_loupe(&mut self, at: Point, readout: bool) {
+    fn show_loupe(&mut self, at: Point, readout: bool) -> bool {
+        if self.loupe_suppressed {
+            return false;
+        }
         self.loupe_visible = true;
         self.loupe_positions.push(at);
         self.loupe_readout = readout;
+        true
     }
 
     fn hide_loupe(&mut self) {
@@ -411,6 +419,10 @@ impl ShellPlatform for FakePlatform {
     fn show_settings(&mut self, settings: &Settings) {
         self.settings_shown = Some(settings.clone());
         self.settings_visible = true;
+    }
+
+    fn show_favorite_error(&mut self, text: &str) {
+        self.favorite_error = text.to_string();
     }
 
     fn show_favorites(&mut self, favorites: &[Favorite]) {
@@ -2006,6 +2018,29 @@ fn shell_with_capture_speaker(ocr: Arc<FakeOcr>, speaker: Arc<FakeSpeaker>) -> S
     shell_with_speaker_on(FakePlatform::new(), speaker).with_ocr_engine(ocr)
 }
 
+struct ProviderSpeaker;
+
+impl Speaker for ProviderSpeaker {
+    fn speak(&self, _settings: &SpeechSettings, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn voices(
+        &self,
+        _settings: &SpeechSettings,
+        provider: ProviderKind,
+    ) -> Result<Vec<Voice>, String> {
+        let name = match provider {
+            ProviderKind::Sapi => "System voice",
+            _ => "Online voice",
+        };
+        Ok(vec![Voice {
+            id: name.to_string(),
+            name: name.to_string(),
+        }])
+    }
+}
+
 fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> Shell<FakePlatform> {
     Shell::with_services(
         platform,
@@ -2121,6 +2156,29 @@ fn settings_lists_the_active_provider_voices_and_the_selected_one() {
 
     shell.handle(ShellEvent::SpeechProviderSelected(1));
     assert_eq!(shell.settings().speech.provider, ProviderKind::Online);
+}
+
+#[test]
+fn switching_back_to_a_cached_provider_drops_the_other_providers_fetch() {
+    let speaker: Arc<dyn Speaker> = Arc::new(ProviderSpeaker);
+    let mut shell = shell_with_speaker_on(FakePlatform::new(), speaker);
+
+    shell.handle(ShellEvent::Settings);
+    poll_until(&mut shell, |platform| !platform.speech_voices.is_empty());
+    assert_eq!(shell.platform().speech_voices, ["System voice"]);
+
+    shell.handle(ShellEvent::SpeechProviderSelected(1));
+    shell.handle(ShellEvent::SpeechProviderSelected(0));
+    for _ in 0..50 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    assert_eq!(
+        shell.platform().speech_voices,
+        ["System voice"],
+        "the in-flight Online reply must not overwrite the cached System list"
+    );
 }
 
 #[test]
@@ -2860,6 +2918,46 @@ fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
 }
 
 #[test]
+fn listen_superseding_an_llm_action_closes_the_waiting_result() {
+    let chat = FakeChat::new(FakeAnswer::Reply("late answer"));
+    let speaker = FakeSpeaker::speaking();
+    let mut shell = Shell::with_services(
+        selected_text_platform(),
+        configured_settings(),
+        None,
+        LlmServices {
+            client: chat.clone(),
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+        SpeechServices { speaker },
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        shell.platform().result_visible,
+        "the LLM action shows its waiting result"
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    assert!(
+        !shell.platform().result_visible,
+        "Listen closes the superseded waiting window"
+    );
+
+    for _ in 0..50 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        !shell.platform().result_visible,
+        "the late LLM reply stays dropped"
+    );
+}
+
+#[test]
 fn listen_on_selected_text_speaks_it_and_never_calls_the_llm() {
     let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
     let speaker = FakeSpeaker::speaking();
@@ -3002,6 +3100,28 @@ fn the_loupe_hotkey_toggles_the_loupe_and_escape_turns_it_off() {
 }
 
 #[test]
+fn a_suppressed_loupe_shows_once_it_can_without_a_cursor_move() {
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 100, y: 200 };
+    platform.loupe_suppressed = true;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    assert!(
+        !shell.platform().loupe_visible,
+        "hidden over a toolkit window"
+    );
+
+    shell.platform_mut().loupe_suppressed = false;
+    shell.poll();
+    assert!(
+        shell.platform().loupe_visible,
+        "shows again with no cursor move once allowed"
+    );
+}
+
+#[test]
 fn picking_a_color_copies_the_pixel_hex_and_hides_the_loupe() {
     let mut platform = FakePlatform::new();
     platform.pixel = (0x12, 0x34, 0x56);
@@ -3028,6 +3148,14 @@ fn picking_a_color_copies_the_pixel_hex_and_hides_the_loupe() {
         "the crosshair readout is shown"
     );
     assert!(!shell.platform().bar_visible, "the Bar closes to pick");
+
+    shell.platform_mut().cursor = Point { x: 501, y: 500 };
+    shell.poll();
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 501, y: 500 }),
+        "a 1px move still refreshes the readout"
+    );
 
     shell.platform_mut().click = Some(Point { x: 700, y: 420 });
     shell.poll();

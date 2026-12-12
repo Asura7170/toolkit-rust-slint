@@ -249,12 +249,12 @@ impl Downloads {
         now_ms: u64,
     ) -> Vec<DownloadCandidate> {
         let mut stable = Vec::new();
-        let mut present = Vec::new();
+        let mut present = HashSet::new();
         for candidate in candidates {
             if is_partial(&candidate.path) {
                 continue;
             }
-            present.push(candidate.path.clone());
+            present.insert(candidate.path.clone());
             match self.seen.get_mut(&candidate.path) {
                 Some(seen) if seen.size == candidate.size => {
                     if now_ms.saturating_sub(seen.stable_since_ms) >= STABLE_AFTER_MS {

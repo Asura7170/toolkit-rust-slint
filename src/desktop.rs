@@ -589,6 +589,11 @@ impl Desktop {
             IconSource::File(path) => slint::Image::load_from_path(path).unwrap_or_default(),
             IconSource::AppId(_) => slint::Image::default(),
         };
+        // Bounded cache: past the cap, drop it wholesale and let the
+        // visible rows refill it instead of retaining every icon forever.
+        if self.icons.len() >= 256 {
+            self.icons.clear();
+        }
         self.icons.insert(source.clone(), image.clone());
         image
     }
@@ -752,11 +757,12 @@ impl ShellPlatform for Desktop {
     fn set_selection_mode(&mut self, _active: bool) {}
 
     #[cfg(target_os = "linux")]
-    fn show_loupe(&mut self, _at: Point, _readout: bool) {
+    fn show_loupe(&mut self, _at: Point, _readout: bool) -> bool {
         if !self.loupe_notice_shown {
             self.loupe_notice_shown = true;
             self.show_result(&crate::linux_portal::unavailable_notice("the Loupe"), false);
         }
+        false
     }
 
     #[cfg(target_os = "linux")]
@@ -989,12 +995,12 @@ impl ShellPlatform for Desktop {
     }
 
     #[cfg(windows)]
-    fn show_loupe(&mut self, at: Point, readout: bool) {
+    fn show_loupe(&mut self, at: Point, readout: bool) -> bool {
         // The toolkit's own windows are never magnified: the frame is skipped
         // instead of capturing the Loupe or the Bar underneath the cursor.
         if toolkit_window_at(at) {
             self.hide_loupe();
-            return;
+            return false;
         }
         // Move the window beside the cursor before capturing, so its previous
         // position can never fall inside the new crop.
@@ -1041,6 +1047,7 @@ impl ShellPlatform for Desktop {
                 })
                 .is_some();
         }
+        true
     }
 
     #[cfg(windows)]
@@ -1125,6 +1132,8 @@ impl ShellPlatform for Desktop {
         self.capture_surface.set_start_y(0.0);
         self.capture_surface.set_end_x(0.0);
         self.capture_surface.set_end_y(0.0);
+        self.capture_surface.set_kb_active(false);
+        self.capture_surface.set_anchor_set(false);
         let width = capture.width;
         let height = capture.height;
         self.screen = Some(ScreenCapture { origin, capture });
@@ -1301,6 +1310,15 @@ impl ShellPlatform for Desktop {
 
     fn show_timer_alert(&mut self, message: &str) {
         self.alert.set_message(message.into());
+        // Grow with the wrapped message (about 24 chars per line at this
+        // width) so long text keeps Dismiss on screen; the .slint height
+        // cannot depend on the laid-out Text height without a binding loop.
+        let lines = message.chars().count().div_ceil(24).clamp(1, 8);
+        let scale = self.alert.window().scale_factor();
+        self.alert.window().set_size(slint::PhysicalSize::new(
+            (340.0 * scale).round() as u32,
+            ((132.0 + (lines - 1) as f32 * 26.0) * scale).round() as u32,
+        ));
         let area = primary_work_area();
         let size = self.alert.window().size();
         self.alert.window().set_position(PhysicalPosition::new(
@@ -1310,6 +1328,9 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.alert.show() {
             eprintln!("could not show the Timer alert: {error}");
         }
+        self.alert
+            .window()
+            .with_winit_window(|window| window.focus_window());
     }
 
     fn show_settings(&mut self, settings: &SettingsData) {
@@ -1373,6 +1394,9 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
         }
+        self.settings
+            .window()
+            .with_winit_window(|window| window.focus_window());
     }
 
     fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str) {
@@ -1389,6 +1413,10 @@ impl ShellPlatform for Desktop {
 
     fn show_speech_status(&mut self, text: &str) {
         self.settings.set_speech_status(text.into());
+    }
+
+    fn show_favorite_error(&mut self, text: &str) {
+        self.settings.set_favorite_error(text.into());
     }
 
     fn show_favorites(&mut self, favorites: &[Favorite]) {
