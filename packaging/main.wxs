@@ -1,0 +1,118 @@
+<?xml version='1.0' encoding='windows-1252'?>
+<!--
+  Toolkit MSI (ticket 15), built with cargo-wix 0.3.9 + WiX Toolset v3.
+
+  Per-user install (no admin rights): the exe lands in
+  %LOCALAPPDATA%\Programs\Toolkit and autostart is the HKCU Run value
+  below, matching the app's own per-user autostart expectation.
+  v1 ships unsigned (SignPath signing is a future step).
+
+  Build: build the release profile first, then run cargo wix using its
+  no-build option, including packaging/main.wxs, -b at a WiX v3 bin, and
+  linker arg -sice:ICE64. ICE64 is suppressed at link time only: the RemoveFile
+  rows it asks for are present above (verified in the .wixobj), and the
+  check predates per-user installs under %LOCALAPPDATA%.
+  The CargoTargetBinDir and Version variables are supplied by cargo-wix.
+-->
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+
+    <Product
+        Id='*'
+        Name='Toolkit'
+        UpgradeCode='0665C9A8-6E7B-412B-B77E-0915F039622A'
+        Manufacturer='The Toolkit contributors'
+        Language='1033'
+        Codepage='1252'
+        Version='$(var.Version)'>
+
+        <Package Id='*'
+            Keywords='Installer'
+            Description='Resident desktop toolkit: the Bar, Popup and Actions'
+            Manufacturer='The Toolkit contributors'
+            InstallerVersion='500'
+            Languages='1033'
+            Compressed='yes'
+            InstallScope='perUser'
+            SummaryCodepage='1252'
+            />
+
+        <MajorUpgrade
+            Schedule='afterInstallInitialize'
+            DowngradeErrorMessage='A newer version of [ProductName] is already installed. Setup will now exit.'/>
+
+        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
+        <Property Id='DiskPrompt' Value='Toolkit Installation'/>
+
+        <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='LocalAppDataFolder' Name='LocalAppData'>
+                <Directory Id='PerUserPrograms' Name='Programs'>
+                    <Directory Id='APPLICATIONFOLDER' Name='Toolkit'>
+
+                        <Component Id='binary0' Guid='63E553FC-AE3D-4F24-AF0F-3B8327634227'>
+                            <File
+                                Id='exe0'
+                                Name='toolkit.exe'
+                                DiskId='1'
+                                Source='$(var.CargoTargetBinDir)\toolkit.exe'/>
+                            <!-- Per-user installs need a registry KeyPath
+                                 (ICE38) and the profile dirs in the
+                                 RemoveFile table (ICE64). -->
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Toolkit'
+                                Name='InstallDir'
+                                Type='string'
+                                Value='[APPLICATIONFOLDER]'
+                                KeyPath='yes'/>
+                            <RemoveFile
+                                Id='RemoveToolkitDir'
+                                Directory='APPLICATIONFOLDER'
+                                Name='*'
+                                On='uninstall'/>
+                            <RemoveFile
+                                Id='RemoveProgramsDir'
+                                Directory='PerUserPrograms'
+                                Name='*'
+                                On='uninstall'/>
+                        </Component>
+
+                        <!-- Autostart for the signed-in user only. -->
+                        <Component Id='Autostart' Guid='*'>
+                            <RegistryValue
+                                Root='HKCU'
+                                Key='Software\Microsoft\Windows\CurrentVersion\Run'
+                                Name='Toolkit'
+                                Type='string'
+                                Value='&quot;[APPLICATIONFOLDER]toolkit.exe&quot;'
+                                KeyPath='yes'/>
+                        </Component>
+
+                    </Directory>
+                </Directory>
+            </Directory>
+        </Directory>
+
+        <Feature
+            Id='Binaries'
+            Title='Application'
+            Description='Installs the toolkit executable and registers per-user autostart.'
+            Level='1'
+            ConfigurableDirectory='APPLICATIONFOLDER'
+            AllowAdvertise='no'
+            Display='expand'
+            Absent='disallow'>
+            <ComponentRef Id='binary0'/>
+            <ComponentRef Id='Autostart'/>
+        </Feature>
+
+        <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
+
+        <UI>
+            <UIRef Id='WixUI_FeatureTree'/>
+        </UI>
+
+        <WixVariable Id='WixUILicenseRtf' Value='packaging\License.rtf'/>
+
+    </Product>
+
+</Wix>
