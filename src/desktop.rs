@@ -1130,6 +1130,8 @@ impl ShellPlatform for Desktop {
         self.capture_surface.set_start_y(0.0);
         self.capture_surface.set_end_x(0.0);
         self.capture_surface.set_end_y(0.0);
+        self.capture_surface.set_kb_active(false);
+        self.capture_surface.set_anchor_set(false);
         let width = capture.width;
         let height = capture.height;
         self.screen = Some(ScreenCapture { origin, capture });

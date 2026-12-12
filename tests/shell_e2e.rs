@@ -2012,6 +2012,29 @@ fn shell_with_capture_speaker(ocr: Arc<FakeOcr>, speaker: Arc<FakeSpeaker>) -> S
     shell_with_speaker_on(FakePlatform::new(), speaker).with_ocr_engine(ocr)
 }
 
+struct ProviderSpeaker;
+
+impl Speaker for ProviderSpeaker {
+    fn speak(&self, _settings: &SpeechSettings, _text: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn voices(
+        &self,
+        _settings: &SpeechSettings,
+        provider: ProviderKind,
+    ) -> Result<Vec<Voice>, String> {
+        let name = match provider {
+            ProviderKind::Sapi => "System voice",
+            _ => "Online voice",
+        };
+        Ok(vec![Voice {
+            id: name.to_string(),
+            name: name.to_string(),
+        }])
+    }
+}
+
 fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> Shell<FakePlatform> {
     Shell::with_services(
         platform,
@@ -2127,6 +2150,29 @@ fn settings_lists_the_active_provider_voices_and_the_selected_one() {
 
     shell.handle(ShellEvent::SpeechProviderSelected(1));
     assert_eq!(shell.settings().speech.provider, ProviderKind::Online);
+}
+
+#[test]
+fn switching_back_to_a_cached_provider_drops_the_other_providers_fetch() {
+    let speaker: Arc<dyn Speaker> = Arc::new(ProviderSpeaker);
+    let mut shell = shell_with_speaker_on(FakePlatform::new(), speaker);
+
+    shell.handle(ShellEvent::Settings);
+    poll_until(&mut shell, |platform| !platform.speech_voices.is_empty());
+    assert_eq!(shell.platform().speech_voices, ["System voice"]);
+
+    shell.handle(ShellEvent::SpeechProviderSelected(1));
+    shell.handle(ShellEvent::SpeechProviderSelected(0));
+    for _ in 0..50 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+
+    assert_eq!(
+        shell.platform().speech_voices,
+        ["System voice"],
+        "the in-flight Online reply must not overwrite the cached System list"
+    );
 }
 
 #[test]
@@ -2863,6 +2909,46 @@ fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
     assert_eq!(shell.platform().actions_shown.len(), 2);
 
     std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn listen_superseding_an_llm_action_closes_the_waiting_result() {
+    let chat = FakeChat::new(FakeAnswer::Reply("late answer"));
+    let speaker = FakeSpeaker::speaking();
+    let mut shell = Shell::with_services(
+        selected_text_platform(),
+        configured_settings(),
+        None,
+        LlmServices {
+            client: chat.clone(),
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+        SpeechServices { speaker },
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        shell.platform().result_visible,
+        "the LLM action shows its waiting result"
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    assert!(
+        !shell.platform().result_visible,
+        "Listen closes the superseded waiting window"
+    );
+
+    for _ in 0..50 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        !shell.platform().result_visible,
+        "the late LLM reply stays dropped"
+    );
 }
 
 #[test]

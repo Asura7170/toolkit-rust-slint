@@ -1238,6 +1238,8 @@ impl<P: ShellPlatform> Shell<P> {
                 .map(|voice| voice.name.clone());
             self.platform
                 .show_speech_voices(&names, selected.as_deref(), "");
+            // Drop any in-flight fetch for the other provider.
+            self.voices_generation = self.voices_generation.wrapping_add(1);
             return;
         }
         let settings = self.settings.speech.clone();
@@ -1686,6 +1688,16 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_loupe();
     }
 
+    /// Drops any in-flight LLM action: its late reply is discarded by
+    /// generation, and the "Waiting..." result window closes with it.
+    fn supersede_action(&mut self) {
+        self.action_generation = self.action_generation.wrapping_add(1);
+        if self.inflight.take().is_some() {
+            self.platform.set_result_status("");
+            self.platform.hide_result();
+        }
+    }
+
     fn run_action(&mut self, index: usize) {
         let Some(action) = self.actions.get(index).cloned() else {
             return;
@@ -1696,8 +1708,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_popup();
 
         if action.kind == ActionKind::Listen {
-            self.action_generation = self.action_generation.wrapping_add(1);
-            self.inflight = None;
+            self.supersede_action();
             self.listen_to_selection(selection.text);
             return;
         }
@@ -1823,7 +1834,7 @@ impl<P: ShellPlatform> Shell<P> {
         let Some(capture) = self.pending_capture.take() else {
             return;
         };
-        self.action_generation = self.action_generation.wrapping_add(1);
+        self.supersede_action();
         self.platform.hide_popup();
         match index {
             0 => self.start_capture_ocr(capture, CaptureOcrMode::Ocr),

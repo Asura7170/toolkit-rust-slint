@@ -1894,8 +1894,8 @@ export component CaptureSurface inherits Window {
 
     // Keyboard placement: arrows move the cursor (Shift = 1px), Enter sets
     // the first corner and then completes with the second.
-    property <bool> kb-active: false;
-    property <bool> anchor-set: false;
+    in-out property <bool> kb-active: false;
+    in-out property <bool> anchor-set: false;
 
     callback completed(length, length, length, length);
     callback cancelled();
