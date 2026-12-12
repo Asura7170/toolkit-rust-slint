@@ -23,6 +23,7 @@ export struct HotkeySet {
     selected-text: string,
     capture: string,
     loupe: string,
+    double-press: string,
 }
 
 export struct LlmSetup {
@@ -373,6 +374,9 @@ export component Settings inherits Window {
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
     in-out property <string> capture-hotkey: "Ctrl+Alt+X";
     in-out property <string> loupe-hotkey: "Ctrl+Shift+L";
+    in-out property <string> double-press-hotkey: "Ctrl+Alt+C";
+    in-out property <bool> linux-available: false;
+    in-out property <bool> autostart-enabled: true;
     in-out property <bool> sequence-enabled: true;
     in-out property <float> sequence-window: 300;
     in-out property <string> ocr-active: "small (bundled)";
@@ -397,6 +401,7 @@ export component Settings inherits Window {
     callback ocr-model-chosen(string);
     callback ocr-download-requested(string);
     callback sequences-edited(bool, int);
+    callback autostart-edited(bool);
     callback caps-edited(string, string);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
@@ -686,6 +691,7 @@ export component Settings inherits Window {
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
+                                double-press: root.double-press-hotkey,
                             });
                         }
                     }
@@ -711,6 +717,7 @@ export component Settings inherits Window {
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
+                                double-press: root.double-press-hotkey,
                             });
                         }
                     }
@@ -736,6 +743,33 @@ export component Settings inherits Window {
                                 selected-text: root.selected-text-hotkey,
                                 capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
+                                double-press: root.double-press-hotkey,
+                            });
+                        }
+                    }
+                }
+
+                if root.linux-available : HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Double-press";
+                        color: #4a4f59;
+                        font-size: 14px;
+                        width: 150px;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.double-press-hotkey;
+                        horizontal-stretch: 1;
+                        edited(text) => {
+                            root.hotkeys-edited({
+                                selection-mode: root.selection-hotkey,
+                                selected-text: root.selected-text-hotkey,
+                                capture: root.capture-hotkey,
+                                loupe: root.loupe-hotkey,
+                                double-press: root.double-press-hotkey,
                             });
                         }
                     }
@@ -802,6 +836,41 @@ export component Settings inherits Window {
                 wrap: word-wrap;
             }
 
+            if root.linux-available : Text {
+                text: "Linux";
+                color: #1b1e24;
+                font-size: 15px;
+            }
+
+            if root.linux-available : Text {
+                text: "The tray icon uses StatusNotifierItem. On KDE it appears in the system tray. On GNOME it needs the AppIndicator and KStatusNotifierItem Support extension; without a StatusNotifierWatcher the toolkit says so once at startup.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.linux-available : Text {
+                text: "Clipboard monitoring is unavailable on Linux, so the Clipboard list cannot be populated here. Copy text first, then press the selected-text hotkey to open the Popup for it. Ctrl+C is never bound globally.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.linux-available : Text {
+                text: "Press the Double-press chord twice within the Popup sequence window to open the Popup at once; a single press opens it after the window.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            if root.linux-available : CheckBox {
+                text: "Start at login";
+                checked <=> root.autostart-enabled;
+                toggled => {
+                    root.autostart-edited(root.autostart-enabled);
+                }
+            }
+
             Text {
                 text: "Loupe";
                 color: #1b1e24;
@@ -833,7 +902,9 @@ export component Settings inherits Window {
                         root.hotkeys-edited({
                             selection-mode: root.selection-hotkey,
                             selected-text: root.selected-text-hotkey,
+                            capture: root.capture-hotkey,
                             loupe: root.loupe-hotkey,
+                            double-press: root.double-press-hotkey,
                         });
                     }
                 }
