@@ -10,6 +10,8 @@ pub mod emoji;
 pub mod history;
 pub mod hotkeys;
 pub mod library;
+pub mod linux_autostart;
+pub mod linux_instance;
 pub mod linux_portal;
 pub mod linux_programs;
 pub mod llm;
@@ -161,6 +163,20 @@ pub trait ShellPlatform: SelectionProbe {
     fn clipboard_monitoring(&self) -> bool {
         true
     }
+    /// Notice for a selected-text read that found no text, on platforms
+    /// that read the Clipboard instead of a live selection. None keeps
+    /// the silent behaviour (Windows drag-selection misses stay silent).
+    fn no_selected_text_notice(&self) -> Option<String> {
+        None
+    }
+    /// Enables or disables starting at login; Ok(()) where unsupported.
+    fn set_autostart(&mut self, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+    /// The platform autostart state, when the platform manages it.
+    fn autostart_state(&self) -> Option<bool> {
+        None
+    }
 
     fn show_bar(&mut self);
     fn hide_bar(&mut self);
@@ -237,7 +253,10 @@ pub enum ShellEvent {
         selected_text: String,
         capture: String,
         loupe: String,
+        double_press: String,
     },
+    /// The start-at-login toggle changed in Settings.
+    AutostartChanged(bool),
     /// The Popup sequence was enabled, disabled or retimed in Settings.
     SequencesChanged { enabled: bool, window_ms: i32 },
     /// The Clipboard/Capture caps were edited in Settings (raw text fields).
@@ -685,13 +704,22 @@ impl<P: ShellPlatform> Shell<P> {
                 selected_text,
                 capture,
                 loupe,
+                double_press,
             } => {
-                let (Some(selection_mode), Some(selected_text), Some(capture), Some(loupe)) = (
+                let (
+                    Some(selection_mode),
+                    Some(selected_text),
+                    Some(capture),
+                    Some(loupe),
+                    Some(double_press),
+                ) = (
                     Chord::parse(&selection_mode),
                     Chord::parse(&selected_text),
                     Chord::parse(&capture),
                     Chord::parse(&loupe),
-                ) else {
+                    Chord::parse(&double_press),
+                )
+                else {
                     eprintln!("ignored hotkey chords that are not supported");
                     return;
                 };
@@ -700,6 +728,7 @@ impl<P: ShellPlatform> Shell<P> {
                     selected_text,
                     capture,
                     loupe,
+                    double_press,
                 };
                 let previous = self.settings.hotkeys.clone();
                 if let Err(error) = self.platform.register_hotkeys(&hotkeys) {
@@ -732,6 +761,17 @@ impl<P: ShellPlatform> Shell<P> {
                 self.settings.sequences = sequences;
                 self.save_settings();
             }
+            ShellEvent::AutostartChanged(enabled) => match self.platform.set_autostart(enabled) {
+                Ok(()) => {
+                    self.settings.autostart_enabled = enabled;
+                    self.save_settings();
+                }
+                Err(error) => {
+                    self.handle(ShellEvent::Notice(format!(
+                        "Starting at login could not be updated: {error}"
+                    )));
+                }
+            },
             ShellEvent::HistoryCapsChanged { clipboard, capture } => {
                 self.settings.clipboard_cap =
                     settings::Settings::cap_from(&clipboard, self.settings.clipboard_cap);
@@ -1272,6 +1312,11 @@ impl<P: ShellPlatform> Shell<P> {
         self.exit_selection_mode();
         let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
+            // Copy-first platforms (Linux) explain the empty Clipboard
+            // instead of silently doing nothing; Windows degrades silently.
+            if let Some(notice) = self.platform.no_selected_text_notice() {
+                self.handle(ShellEvent::Notice(notice));
+            }
             return;
         };
         // A changed sequence means the simulated copy and its restore wrote

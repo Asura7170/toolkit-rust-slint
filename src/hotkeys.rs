@@ -88,6 +88,9 @@ pub struct Hotkeys {
     pub selected_text: Chord,
     pub capture: Chord,
     pub loupe: Chord,
+    /// The dedicated chord whose double press is counted on Linux; a
+    /// single press fires after the window. Never Ctrl+C there.
+    pub double_press: Chord,
 }
 
 impl Default for Hotkeys {
@@ -97,6 +100,7 @@ impl Default for Hotkeys {
             selected_text: chord(true, true, false, false, "W"),
             capture: chord(true, true, false, false, "X"),
             loupe: chord(true, false, true, false, "L"),
+            double_press: chord(true, true, false, false, "C"),
         }
     }
 }
@@ -191,11 +195,13 @@ mod tests {
         assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
         assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+X");
         assert_eq!(hotkeys.loupe.to_text(), "Ctrl+Shift+L");
+        assert_eq!(hotkeys.double_press.to_text(), "Ctrl+Alt+C");
         for chord in [
             &hotkeys.selection_mode,
             &hotkeys.selected_text,
             &hotkeys.capture,
             &hotkeys.loupe,
+            &hotkeys.double_press,
         ] {
             assert_ne!(chord.to_text(), "Alt+Space");
         }
@@ -205,5 +211,9 @@ mod tests {
         assert_ne!(hotkeys.selection_mode, hotkeys.loupe);
         assert_ne!(hotkeys.selected_text, hotkeys.loupe);
         assert_ne!(hotkeys.capture, hotkeys.loupe);
+        assert_ne!(hotkeys.selection_mode, hotkeys.double_press);
+        assert_ne!(hotkeys.selected_text, hotkeys.double_press);
+        assert_ne!(hotkeys.capture, hotkeys.double_press);
+        assert_ne!(hotkeys.loupe, hotkeys.double_press);
     }
 }
