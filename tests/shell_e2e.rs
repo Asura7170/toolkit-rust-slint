@@ -74,6 +74,7 @@ struct FakePlatform {
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
+    result_anchor: Option<Point>,
     result_status: String,
     release: Option<Point>,
     double_click: Option<Point>,
@@ -168,6 +169,7 @@ impl FakePlatform {
             result_visible: false,
             result_text: None,
             result_can_replace: false,
+            result_anchor: None,
             result_status: String::new(),
             release: None,
             double_click: None,
@@ -359,6 +361,12 @@ impl ShellPlatform for FakePlatform {
         self.result_visible = true;
         self.result_text = Some(text.to_string());
         self.result_can_replace = can_replace;
+        self.result_anchor = None;
+    }
+
+    fn show_result_at(&mut self, text: &str, can_replace: bool, at: Point) {
+        self.show_result(text, can_replace);
+        self.result_anchor = Some(at);
     }
 
     fn set_result_status(&mut self, text: &str) {
@@ -605,6 +613,7 @@ enum FakeAnswer {
     Reply(&'static str),
     Rejected,
     Unreachable,
+    Panics,
 }
 
 struct FakeChat {
@@ -636,6 +645,7 @@ impl ChatClient for FakeChat {
             FakeAnswer::Reply(text) => Ok(text.to_string()),
             FakeAnswer::Rejected => Err(LlmError::RejectedKey),
             FakeAnswer::Unreachable => Err(LlmError::Unreachable),
+            FakeAnswer::Panics => panic!("the endpoint thread died"),
         }
     }
 }
@@ -1253,12 +1263,18 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     let chat = FakeChat::new(FakeAnswer::Unreachable);
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Original.".to_string());
+    platform.cursor = Point { x: 180, y: 110 };
     platform.target = Some(Target(4));
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 180, y: 110 }),
+        "the waiting window opens anchored at the Popup"
+    );
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1268,6 +1284,189 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     assert!(
         !shell.platform().result_can_replace,
         "an error message is never offered as a replacement"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 180, y: 110 }),
+        "the explained failure replaces the waiting window in place"
+    );
+}
+
+#[test]
+fn the_action_result_opens_anchored_where_the_automatic_popup_was() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection(
+        "A long selected paragraph.",
+        Point { x: 320, y: 260 },
+    ));
+    platform.release = Some(Point { x: 300, y: 240 });
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 320, y: 260 }));
+
+    shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint...")
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        shell.platform().popup_point,
+        "the waiting window opens where the Popup was"
+    );
+
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short summary.")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the answer does not jump across the screen"
+    );
+    assert!(
+        shell.platform().result_can_replace,
+        "Replace stays offered at the anchored result"
+    );
+
+    shell.handle(ShellEvent::ResultCopy);
+    assert_eq!(
+        shell.platform().copied.last().map(String::as_str),
+        Some("Short summary.")
+    );
+}
+
+#[test]
+fn the_direct_shortcut_result_opens_anchored_at_the_cursor() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 70, y: 80 }),
+        "the waiting window opens at the chord"
+    );
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 70, y: 80 }),
+        "the answer stays at the chord"
+    );
+}
+
+#[test]
+fn an_unconfigured_llm_explains_itself_in_the_anchored_result_window() {
+    let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A long selected paragraph.".to_string());
+    platform.cursor = Point { x: 150, y: 90 };
+    let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("explained notice");
+    assert!(text.contains("API key"), "{text}");
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 150, y: 90 }),
+        "the notice opens where the Popup was"
+    );
+    assert!(
+        !shell.platform().result_can_replace,
+        "a setup notice is never offered as a replacement"
+    );
+    assert!(chat.calls().is_empty(), "no endpoint call without setup");
+}
+
+#[test]
+fn a_request_that_never_answers_replaces_the_waiting_window_instead_of_hanging() {
+    let chat = FakeChat::new(FakeAnswer::Panics);
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Original.".to_string());
+    platform.cursor = Point { x: 210, y: 120 };
+    platform.target = Some(Target(4));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint...")
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 210, y: 120 })
+    );
+
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    let text = shell.platform().result_text.clone().expect("error");
+    assert!(text.contains("did not answer"), "{text}");
+    assert!(
+        !shell.platform().result_can_replace,
+        "a lost request is never offered as a replacement"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 210, y: 120 }),
+        "the explained failure replaces the waiting window in place"
+    );
+}
+
+#[test]
+fn unavailable_voice_explains_itself_in_the_anchored_result_window() {
+    let speaker = Arc::new(FakeSpeaker {
+        spoken: Arc::new(Mutex::new(Vec::new())),
+        failure: Some("Speech is unavailable: no voices are installed.".to_string()),
+        voices: Vec::new(),
+    });
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut platform = selected_text_platform();
+    platform.cursor = Point { x: 90, y: 60 };
+    let mut shell = shell_with_speaker_on(platform, speaker);
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().result_visible,
+        "Listen itself opens no window"
+    );
+    poll_until(&mut shell, |platform| platform.result_visible);
+
+    assert_eq!(recorded.lock().expect("spoken").as_slice(), ["Read me."]);
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("explained notice");
+    assert!(text.contains("Speech is unavailable"), "{text}");
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 90, y: 60 }),
+        "the notice opens where the Popup was"
     );
 }
 
@@ -1762,6 +1961,11 @@ fn a_failed_listen_shows_no_notice_while_fullscreen_is_in_front() {
         "no notice over fullscreen"
     );
     assert_eq!(shell.platform().result_text, None);
+    assert_eq!(
+        shell.platform().result_anchor,
+        None,
+        "not even an anchored notice appears over fullscreen"
+    );
 }
 
 #[test]
