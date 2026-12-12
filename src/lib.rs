@@ -7,6 +7,7 @@ pub mod colors;
 pub mod desktop;
 pub mod double_chord;
 pub mod emoji;
+pub mod history;
 pub mod hotkeys;
 pub mod library;
 pub mod llm;
@@ -18,6 +19,8 @@ pub mod selection;
 pub mod settings;
 pub mod speech;
 pub mod timer;
+#[cfg(windows)]
+pub mod win_clipboard;
 #[cfg(windows)]
 pub mod win_double_chord;
 #[cfg(windows)]
@@ -37,7 +40,7 @@ use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
-use selection::{Point, SelectionProbe, Target};
+use selection::{ClipboardPayload, Point, SelectionProbe, Target, UiaRead};
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
 
@@ -141,6 +144,21 @@ pub trait ShellPlatform: SelectionProbe {
     fn begin_capture(&mut self) -> bool;
     /// Copies the delimited Capture image to the Clipboard.
     fn copy_image(&mut self, capture: &Capture) -> bool;
+    /// The next Clipboard change since the last poll, if any. The Windows
+    /// adapter drains its listener flag here; 25 ms polling on the Slint
+    /// event loop keeps one consumer and coalesces bursts to the latest
+    /// content, which is all a history list needs.
+    fn clipboard_change(&mut self) -> Option<history::ClipboardObservation> {
+        None
+    }
+    /// The current platform clipboard sequence number, 0 when unknown.
+    fn clipboard_sequence(&self) -> u32 {
+        0
+    }
+    /// Whether Clipboard monitoring registered successfully.
+    fn clipboard_monitoring(&self) -> bool {
+        true
+    }
 
     fn show_bar(&mut self);
     fn hide_bar(&mut self);
@@ -220,6 +238,8 @@ pub enum ShellEvent {
     },
     /// The Popup sequence was enabled, disabled or retimed in Settings.
     SequencesChanged { enabled: bool, window_ms: i32 },
+    /// The Clipboard/Capture caps were edited in Settings (raw text fields).
+    HistoryCapsChanged { clipboard: String, capture: String },
     /// A Favorite was added in Settings.
     FavoriteAdded { name: String, target: String },
     /// A Favorite was removed in Settings.
@@ -346,6 +366,9 @@ pub struct Shell<P: ShellPlatform> {
     pending_capture_ocr: Option<PendingCaptureOcr>,
     capture_text: Option<(Capture, String)>,
     pending_download: Option<(OcrModel, Receiver<Result<(), String>>)>,
+    history: Rc<RefCell<history::History>>,
+    suppress_clipboard_through: u32,
+    last_clipboard_sequence: u32,
 }
 
 struct PendingCaptureOcr {
@@ -439,7 +462,15 @@ impl<P: ShellPlatform> Shell<P> {
             .map(|path| Favorites::load(&favorites_path(path)))
             .unwrap_or_default();
         let library = Rc::new(RefCell::new(Library::new(favorites)));
-        let router = Router::with_library(settings.keywords.clone(), library.clone());
+        let history = Rc::new(RefCell::new(history::History::new(
+            usize::from(settings.clipboard_cap),
+            usize::from(settings.capture_cap),
+        )));
+        history
+            .borrow_mut()
+            .set_monitoring(platform.clipboard_monitoring());
+        let router =
+            Router::with_library(settings.keywords.clone(), library.clone(), history.clone());
         let actions = settings_path
             .as_deref()
             .map(|path| actions::load_or_seed(&actions_path(path)))
@@ -482,6 +513,9 @@ impl<P: ShellPlatform> Shell<P> {
             pending_capture_ocr: None,
             capture_text: None,
             pending_download: None,
+            history,
+            suppress_clipboard_through: 0,
+            last_clipboard_sequence: 0,
         }
     }
 
@@ -545,6 +579,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
             }
             ShellEvent::CaptureDelimited { capture, at } => {
+                self.history.borrow_mut().record_capture(&capture);
                 self.pending = None;
                 if self
                     .capture_text
@@ -554,38 +589,7 @@ impl<P: ShellPlatform> Shell<P> {
                     self.capture_text = None;
                 }
                 self.pending_capture = Some(capture);
-                let translate_icon = self
-                    .actions
-                    .iter()
-                    .find(|action| action.name == "Translate")
-                    .map(|action| action.icon.clone())
-                    .unwrap_or_else(|| ActionIcon::Builtin("translate".to_string()));
-                let entries = vec![
-                    PopupItem {
-                        name: CAPTURE_ACTIONS[0].to_string(),
-                        kind: PopupKind::Ocr,
-                        icon: ActionIcon::Builtin("bolt".to_string()),
-                        enabled: true,
-                    },
-                    PopupItem {
-                        name: CAPTURE_ACTIONS[1].to_string(),
-                        kind: PopupKind::Translate,
-                        icon: translate_icon,
-                        enabled: true,
-                    },
-                    PopupItem {
-                        name: CAPTURE_ACTIONS[2].to_string(),
-                        kind: PopupKind::CopyImage,
-                        icon: ActionIcon::Builtin("star".to_string()),
-                        enabled: true,
-                    },
-                    PopupItem {
-                        name: CAPTURE_ACTIONS[3].to_string(),
-                        kind: PopupKind::Listen,
-                        icon: ActionIcon::Builtin("listen".to_string()),
-                        enabled: true,
-                    },
-                ];
+                let entries = self.capture_popup_entries();
                 self.platform.show_popup(&entries, false, at);
             }
             ShellEvent::LoupeHotkey => self.toggle_standalone_loupe(),
@@ -653,6 +657,8 @@ impl<P: ShellPlatform> Shell<P> {
                             self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
                         }
                         RowAction::PickColor => self.start_color_picker(),
+                        RowAction::RecopyClipboard(index) => self.recopy_clipboard(*index),
+                        RowAction::ReopenCapture(index) => self.reopen_capture(*index),
                         RowAction::Stub => {
                             if row.kind == RowKind::AskAi {
                                 self.ask_ai();
@@ -721,6 +727,20 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.settings.sequences = sequences;
                 self.save_settings();
+            }
+            ShellEvent::HistoryCapsChanged { clipboard, capture } => {
+                self.settings.clipboard_cap =
+                    settings::Settings::cap_from(&clipboard, self.settings.clipboard_cap);
+                self.settings.capture_cap =
+                    settings::Settings::cap_from(&capture, self.settings.capture_cap);
+                self.history.borrow_mut().set_caps(
+                    usize::from(self.settings.clipboard_cap),
+                    usize::from(self.settings.capture_cap),
+                );
+                self.save_settings();
+                if self.platform.bar_visible() && self.query_in_history_mode() {
+                    self.display_current();
+                }
             }
             ShellEvent::FavoriteAdded { name, target } => {
                 let (name, target) = (name.trim(), target.trim());
@@ -907,6 +927,91 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
+    /// The fixed Popup entries a finished Capture shows, shared by a fresh
+    /// Capture and a Capture reopened from the Capture Bar mode.
+    fn capture_popup_entries(&self) -> Vec<PopupItem> {
+        let translate_icon = self
+            .actions
+            .iter()
+            .find(|action| action.name == "Translate")
+            .map(|action| action.icon.clone())
+            .unwrap_or_else(|| ActionIcon::Builtin("translate".to_string()));
+        vec![
+            PopupItem {
+                name: CAPTURE_ACTIONS[0].to_string(),
+                kind: PopupKind::Ocr,
+                icon: ActionIcon::Builtin("bolt".to_string()),
+                enabled: true,
+            },
+            PopupItem {
+                name: CAPTURE_ACTIONS[1].to_string(),
+                kind: PopupKind::Translate,
+                icon: translate_icon,
+                enabled: true,
+            },
+            PopupItem {
+                name: CAPTURE_ACTIONS[2].to_string(),
+                kind: PopupKind::CopyImage,
+                icon: ActionIcon::Builtin("star".to_string()),
+                enabled: true,
+            },
+            PopupItem {
+                name: CAPTURE_ACTIONS[3].to_string(),
+                kind: PopupKind::Listen,
+                icon: ActionIcon::Builtin("listen".to_string()),
+                enabled: true,
+            },
+        ]
+    }
+
+    /// Re-copies a Clipboard entry through the clipboard seam. The write is
+    /// ours, so its sequence is suppressed; the entry moves to the front
+    /// instead of duplicating. The Bar stays open like other Copy rows.
+    fn recopy_clipboard(&mut self, index: usize) {
+        let entry = self.history.borrow_mut().touch_clipboard(index);
+        match entry {
+            Some(history::ClipboardEntry::Text(text)) => self.platform.copy_text(&text),
+            Some(history::ClipboardEntry::Image { png, .. }) => {
+                if let Some(capture) = history::decode_png(&png) {
+                    self.platform.copy_image(&capture);
+                }
+            }
+            None => return,
+        }
+        self.suppress_own_clipboard_write();
+    }
+
+    /// Reopens a stored Capture's Popup. The Bar hides and the Popup flow
+    /// takes over exactly like a fresh Capture; it never dead-ends.
+    fn reopen_capture(&mut self, index: usize) {
+        let Some(capture) = self.history.borrow().capture_at(index) else {
+            return;
+        };
+        self.platform.hide_bar();
+        self.pending = None;
+        self.pending_capture = Some(capture);
+        let entries = self.capture_popup_entries();
+        let at = self.platform.cursor();
+        self.platform.show_popup(&entries, false, at);
+    }
+
+    /// Marks the platform clipboard sequence after our own write so the poll
+    /// drain skips the change it causes. Unknown sequences (0) cannot be
+    /// guarded this way and are left to de-duplication.
+    fn suppress_own_clipboard_write(&mut self) {
+        let sequence = self.platform.clipboard_sequence();
+        if sequence != 0 {
+            self.suppress_clipboard_through = sequence;
+        }
+    }
+
+    fn query_in_history_mode(&self) -> bool {
+        matches!(
+            self.router.route(&self.query).mode,
+            Some(routing::Mode::Clipboard | routing::Mode::Capture)
+        )
+    }
+
     fn refresh_programs(&mut self) {
         let programs = self.platform.refresh_programs();
         self.library.borrow_mut().set_programs(programs);
@@ -1040,6 +1145,7 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
+        self.drain_clipboard_changes();
         if self.platform.take_sequence_fired() {
             self.handle(ShellEvent::DoubleChordHotkey);
         }
@@ -1111,13 +1217,56 @@ impl<P: ShellPlatform> Shell<P> {
         self.refresh_loupe();
     }
 
+    /// Drains Clipboard changes from the platform listener. Skips, in
+    /// order: already-seen sequences, our own suppressed writes (the
+    /// simulated-copy/restore cycle and re-copies), producer-excluded
+    /// content, and text copied while a password field has focus.
+    fn drain_clipboard_changes(&mut self) {
+        let mut changed = false;
+        while let Some(observation) = self.platform.clipboard_change() {
+            if observation.sequence != 0 {
+                if observation.sequence == self.last_clipboard_sequence {
+                    continue;
+                }
+                self.last_clipboard_sequence = observation.sequence;
+                if observation.sequence <= self.suppress_clipboard_through {
+                    continue;
+                }
+            }
+            if observation.sensitive {
+                continue;
+            }
+            // Best effort: the probe asks UI Automation about the focused
+            // element (and the element under the cursor); apps that do not
+            // expose a password element can still slip past, which is
+            // why the producer opt-outs above remain the hard guard.
+            if matches!(observation.payload, ClipboardPayload::Text(_))
+                && self.platform.uia_selection(self.platform.cursor()) == UiaRead::Password
+            {
+                continue;
+            }
+            if let Some(entry) = history::History::entry_from_payload(&observation.payload) {
+                changed |= self.history.borrow_mut().record_clipboard(entry);
+            }
+        }
+        if changed && self.platform.bar_visible() && self.query_in_history_mode() {
+            self.display_current();
+        }
+    }
+
     /// Reads the selection at the point with the documented passes and opens
     /// the Popup when text came back. Selection mode ends after one drag.
     fn open_popup_at(&mut self, point: Point) {
         self.exit_selection_mode();
+        let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
             return;
         };
+        // A changed sequence means the simulated copy and its restore wrote
+        // to the Clipboard: never let either write enter the history.
+        if self.platform.clipboard_sequence() != sequence_before {
+            self.suppress_own_clipboard_write();
+        }
         let target = self.platform.selection_target(point);
         self.pending = Some(PendingSelection {
             text: selection.text,
