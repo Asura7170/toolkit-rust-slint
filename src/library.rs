@@ -304,6 +304,8 @@ pub struct Library {
     recents: Recents,
     downloads: Downloads,
     recorded_downloads: HashSet<PathBuf>,
+    /// Opens per target this session; a ranking tie-break only, never persisted.
+    uses: HashMap<LaunchTarget, u64>,
 }
 
 impl Library {
@@ -314,6 +316,7 @@ impl Library {
             recents: Recents::default(),
             downloads: Downloads::default(),
             recorded_downloads: HashSet::new(),
+            uses: HashMap::new(),
         }
     }
 
@@ -358,7 +361,16 @@ impl Library {
     }
 
     pub fn record(&mut self, item: LibraryItem) {
+        self.note_use(&item.target);
         self.recents.record(item);
+    }
+
+    fn note_use(&mut self, target: &LaunchTarget) {
+        *self.uses.entry(target.clone()).or_insert(0) += 1;
+    }
+
+    fn uses_of(&self, target: &LaunchTarget) -> u64 {
+        self.uses.get(target).copied().unwrap_or(0)
     }
 
     /// Records a foreground application under its program name when the inventory knows it.
@@ -380,6 +392,7 @@ impl Library {
         let icon = program
             .and_then(|program| program.icon.clone())
             .or_else(|| Some(IconSource::File(path.to_path_buf())));
+        self.note_use(&LaunchTarget::Path(path.to_path_buf()));
         self.recents.record(LibraryItem {
             kind: RowKind::Program,
             title,
@@ -406,12 +419,13 @@ impl Library {
         if query.is_empty() {
             return Vec::new();
         }
-        let mut ranked: Vec<(u8, u8, String, Row)> = Vec::new();
+        let mut ranked: Vec<(u8, u8, std::cmp::Reverse<u64>, String, Row)> = Vec::new();
         for program in &self.programs {
             if let Some(quality) = match_quality(&program.name, &query) {
                 ranked.push((
                     quality,
                     0,
+                    std::cmp::Reverse(self.uses_of(&program.target)),
                     program.name.to_lowercase(),
                     Row {
                         kind: RowKind::Program,
@@ -429,6 +443,7 @@ impl Library {
                 ranked.push((
                     quality,
                     1,
+                    std::cmp::Reverse(self.uses_of(&favorite.target)),
                     favorite.name.to_lowercase(),
                     Row {
                         kind: RowKind::Favorite,
@@ -441,8 +456,8 @@ impl Library {
                 ));
             }
         }
-        ranked.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
-        ranked.into_iter().map(|(_, _, _, row)| row).collect()
+        ranked.sort_by(|a, b| (a.0, a.1, a.2, &a.3).cmp(&(b.0, b.1, b.2, &b.3)));
+        ranked.into_iter().map(|(_, _, _, _, row)| row).collect()
     }
 }
 
@@ -792,6 +807,40 @@ mod tests {
         assert_eq!(matches[0].title, "Visual Studio Code");
         assert!(provider.leading("visual").is_some(), "a prefix still leads");
         assert!(provider.leading("visual studio code").is_some(), "an exact name still leads");
+    }
+
+    #[test]
+    fn the_most_used_item_wins_within_the_same_quality_and_kind() {
+        let programs = || {
+            vec![
+                Program {
+                    name: "Alpha One".to_string(),
+                    target: LaunchTarget::Path(PathBuf::from("/one.exe")),
+                    icon: None,
+                },
+                Program {
+                    name: "Alpha Two".to_string(),
+                    target: LaunchTarget::Path(PathBuf::from("/two.exe")),
+                    icon: None,
+                },
+            ]
+        };
+        let mut library = Library::new(Favorites::default());
+        library.set_programs(programs());
+        library.record(item("Alpha One", "/one.exe"));
+        library.record(item("Alpha Two", "/two.exe"));
+        library.record(item("Alpha Two", "/two.exe"));
+
+        let rows = library.ranked_rows("alpha");
+        assert_eq!(rows[0].title, "Alpha Two", "used twice beats used once");
+        assert_eq!(rows[1].title, "Alpha One");
+
+        // Counts live only in memory: a fresh Library (a restart) ranks by name.
+        let mut restarted = Library::new(Favorites::default());
+        restarted.set_programs(programs());
+        let rows = restarted.ranked_rows("alpha");
+        assert_eq!(rows[0].title, "Alpha One", "no counts survive a restart");
+        assert_eq!(rows[1].title, "Alpha Two");
     }
 
     #[test]
