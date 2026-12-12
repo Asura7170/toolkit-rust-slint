@@ -55,7 +55,7 @@ ureq = { version = "3.6", default-features = false, features = ["native-tls"] }
 global-hotkey = "0.11"
 
 [target.'cfg(target_os = "linux")'.dependencies]
-ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "screenshot", "tokio"] }
+ashpd = { version = "0.14", default-features = false, features = ["global_shortcuts", "screenshot", "file_chooser", "tokio"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "macros"] }
 futures-util = "0.3"
 ureq = { version = "3.6", default-features = false, features = ["rustls"] }
