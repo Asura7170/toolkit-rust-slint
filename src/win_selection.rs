@@ -265,7 +265,25 @@ impl SelectionProbe for WindowsSelection {
         if unsafe { GetForegroundWindow() } != target {
             return false;
         }
-        crate::desktop::send_unicode(text)
+        if crate::desktop::insert_via_paste(text) {
+            // Long replacement: clipboard paste like the emoji path, prior
+            // Clipboard restored best-effort afterwards.
+            let prior = clipboard_payload();
+            if Clipboard::new()
+                .and_then(|mut clipboard| clipboard.set_text(text.to_string()))
+                .is_err()
+            {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            let pasted = crate::desktop::send_paste();
+            // Give the target a moment to read the paste before restoring.
+            std::thread::sleep(Duration::from_millis(50));
+            self.restore_clipboard(&prior);
+            pasted
+        } else {
+            crate::desktop::send_unicode(text)
+        }
     }
 
     fn take_selection_release(&mut self) -> Option<Point> {

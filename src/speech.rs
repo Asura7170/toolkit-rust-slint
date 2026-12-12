@@ -608,6 +608,7 @@ fn synthesize_online(_voice: &str, _text: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Finds the Speech Dispatcher client in the given PATH directories.
+#[cfg(any(not(windows), test))]
 pub(crate) fn find_spd_say(dirs: &[PathBuf]) -> Option<PathBuf> {
     dirs.iter()
         .map(|dir| dir.join("spd-say"))
@@ -626,6 +627,7 @@ fn path_dirs() -> Vec<PathBuf> {
 /// voice type being a word ending in a digit (male1, female2). Anything
 /// less clean falls back to the single default voice, which needs no
 /// voice type and always speaks through the system default.
+#[cfg(any(not(windows), test))]
 pub(crate) fn parse_spd_voices(output: &str) -> Vec<Voice> {
     let mut voices = Vec::new();
     for line in output.lines() {
@@ -665,6 +667,7 @@ pub(crate) fn parse_spd_voices(output: &str) -> Vec<Voice> {
     }
 }
 
+#[cfg(any(not(windows), test))]
 fn default_local_voice() -> Voice {
     Voice {
         id: String::new(),

@@ -673,7 +673,13 @@ impl<P: ShellPlatform> Shell<P> {
                             self.platform.clear_query();
                         }
                         RowAction::Insert(text) => {
-                            if !self.platform.insert_text(text) {
+                            if self.platform.insert_text(text) {
+                                // Long inserts paste through the Clipboard;
+                                // suppress our own writes so neither the
+                                // inserted text nor the restored prior text
+                                // enters the Clipboard list.
+                                self.suppress_own_clipboard_write();
+                            } else {
                                 self.platform.copy_text(text);
                             }
                         }
@@ -1660,6 +1666,9 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_popup();
         self.platform.hide_result();
         if self.platform.insert_into(target, &answer) {
+            // Long replacements paste through the Clipboard; suppress our
+            // own writes like the simulated-copy cycle above.
+            self.suppress_own_clipboard_write();
             self.result = None;
             self.pending = None;
         } else {
