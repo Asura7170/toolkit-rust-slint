@@ -975,7 +975,7 @@ export component Settings inherits Window {
                     }
 
                     ComboBox {
-                        model: ["Microsoft SAPI", "Online (Edge)"];
+                        model: ["Microsoft SAPI", "Online (Edge)", "Local (Speech Dispatcher)"];
                         current-index <=> root.speech-provider-index;
                         selected(value) => {
                             root.speech-provider-selected(root.speech-provider-index);
