@@ -39,6 +39,12 @@ struct FakePlatform {
     popup_visible: bool,
     popup_actions: Vec<String>,
     popup_point: Option<Point>,
+    action_editor_visible: bool,
+    action_editor_step: Option<toolkit::actions::EditorStep>,
+    action_editor_icon: Option<toolkit::actions::ActionIcon>,
+    action_editor_errors: Vec<String>,
+    actions_shown: Vec<toolkit::actions::Action>,
+    picked_svg: Option<PathBuf>,
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
@@ -93,6 +99,12 @@ impl FakePlatform {
             popup_visible: false,
             popup_actions: Vec::new(),
             popup_point: None,
+            action_editor_visible: false,
+            action_editor_step: None,
+            action_editor_icon: None,
+            action_editor_errors: Vec::new(),
+            actions_shown: Vec::new(),
+            picked_svg: None,
             result_visible: false,
             result_text: None,
             result_can_replace: false,
@@ -147,10 +159,40 @@ impl ShellPlatform for FakePlatform {
         }
     }
 
-    fn show_popup(&mut self, actions: &[String], at: Point) {
+    fn show_popup(&mut self, actions: &[toolkit::actions::Action], at: Point) {
         self.popup_visible = true;
-        self.popup_actions = actions.to_vec();
+        self.popup_actions = actions.iter().map(|action| action.name.clone()).collect();
         self.popup_point = Some(at);
+    }
+
+    fn show_actions(&mut self, actions: &[toolkit::actions::Action]) {
+        self.actions_shown = actions.to_vec();
+    }
+
+    fn show_action_editor(
+        &mut self,
+        step: toolkit::actions::EditorStep,
+        icon: Option<&toolkit::actions::ActionIcon>,
+    ) {
+        self.action_editor_visible = true;
+        self.action_editor_step = Some(step);
+        self.action_editor_icon = icon.cloned();
+    }
+
+    fn show_action_editor_error(&mut self, text: &str) {
+        self.action_editor_errors.push(text.to_string());
+    }
+
+    fn hide_action_editor(&mut self) {
+        self.action_editor_visible = false;
+    }
+
+    fn action_editor_visible(&self) -> bool {
+        self.action_editor_visible
+    }
+
+    fn pick_svg_file(&mut self) -> Option<PathBuf> {
+        self.picked_svg.take()
     }
 
     fn hide_popup(&mut self) {
@@ -1092,7 +1134,7 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1161,7 +1203,10 @@ fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
     shell.poll();
 
     assert!(shell.platform().popup_visible, "the Popup opens on release");
-    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
     assert_eq!(
         shell.platform().simulate_calls,
@@ -1238,7 +1283,10 @@ fn the_selected_text_hotkey_opens_the_popup_without_selection_mode() {
     shell.handle(ShellEvent::SelectedTextHotkey);
 
     assert!(shell.platform().popup_visible);
-    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 50, y: 60 }));
     assert!(!shell.selection_mode());
 }
@@ -1258,7 +1306,7 @@ fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it
     );
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
 
     assert!(
         !shell.platform().popup_visible,
@@ -1313,7 +1361,7 @@ fn the_translate_action_uses_its_own_instruction() {
     );
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(1));
+    shell.handle(ShellEvent::PopupAction(2));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1336,7 +1384,7 @@ fn replace_is_offered_only_when_the_selection_is_still_held() {
             shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
         shell.handle(ShellEvent::SelectedTextHotkey);
-        shell.handle(ShellEvent::PopupAction(0));
+        shell.handle(ShellEvent::PopupAction(1));
         poll_until(&mut shell, |platform| {
             platform.result_text.as_deref() != Some("Waiting for the endpoint...")
         });
@@ -1359,7 +1407,7 @@ fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1385,7 +1433,7 @@ fn a_failed_replacement_copies_the_text_and_says_so() {
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1455,7 +1503,7 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
     shell.handle(ShellEvent::SelectedTextHotkey);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::PopupAction(1));
 
     assert!(!shell.platform().popup_visible);
     assert!(shell.platform().result_visible);
