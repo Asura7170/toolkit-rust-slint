@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] The lens center tracks the cursor point in all three modes; the system arrow stays visible at the exact sampled point
-- [ ] Near edges and corners the lens stays fully on-screen (per-monitor clamp; the cursor leaves the exact center only when clamped)
-- [ ] Suppression over the toolkit's own windows is retained, with reappearance without a cursor move once allowed
-- [ ] Position unit tests cover centering, four-edge clamping and a non-primary monitor; existing loupe end-to-end tests stay green
+- [x] The lens center tracks the cursor point in all three modes; the system arrow stays visible at the exact sampled point
+- [x] Near edges and corners the lens stays fully on-screen (per-monitor clamp; the cursor leaves the exact center only when clamped)
+- [x] Suppression over the toolkit's own windows is retained, with reappearance without a cursor move once allowed
+- [x] Position unit tests cover centering, four-edge clamping and a non-primary monitor; existing loupe end-to-end tests stay green
