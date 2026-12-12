@@ -153,6 +153,13 @@ pub trait ShellPlatform: SelectionProbe {
     fn pick_pixel(&self, point: Point) -> Option<(u8, u8, u8)>;
     /// Shows the result window; Replace is visible only when `can_replace`.
     fn show_result(&mut self, text: &str, can_replace: bool);
+    /// Shows the result window anchored at the point where the Popup (or
+    /// the Direct shortcut chord) fired, clamped on-screen like the
+    /// Popup, so the waiting and final texts of one Action share one
+    /// spot. The default keeps wherever the platform puts the window.
+    fn show_result_at(&mut self, text: &str, can_replace: bool, _at: Point) {
+        self.show_result(text, can_replace);
+    }
     fn set_result_status(&mut self, text: &str);
     fn hide_result(&mut self);
     fn result_visible(&self) -> bool;
@@ -427,6 +434,9 @@ pub struct Shell<P: ShellPlatform> {
     speaker: Arc<dyn Speaker>,
     pending_speech: Option<Receiver<Result<(), String>>>,
     pending_selection_speech: Option<Receiver<Result<(), String>>>,
+    /// Where the Popup was when Listen started speaking the selection:
+    /// a voice failure explains itself there.
+    selection_speech_anchor: Option<Point>,
     pending_voices: Option<PendingResult<Result<Vec<Voice>, String>>>,
     /// Monotonic tokens so a slow background answer cannot overwrite a newer
     /// one (or apply after the query it answered for is gone).
@@ -598,6 +608,7 @@ impl<P: ShellPlatform> Shell<P> {
             speaker: speech.speaker,
             pending_speech: None,
             pending_selection_speech: None,
+            selection_speech_anchor: None,
             pending_voices: None,
             speech_voices: Vec::new(),
             ocr: Arc::new(ocr::UnavailableOcr),
@@ -1069,9 +1080,13 @@ impl<P: ShellPlatform> Shell<P> {
                     self.result = None;
                     self.platform.set_result_status("");
                     if !self.foreground_fullscreen() {
-                        self.platform.show_result(&notice, false);
+                        match self.selection_speech_anchor {
+                            Some(at) => self.platform.show_result_at(&notice, false, at),
+                            None => self.platform.show_result(&notice, false),
+                        }
                     }
                 }
+                self.selection_speech_anchor = None;
             }
             ShellEvent::SpeechVoicesLoaded(result) => self.show_speech_voices(result),
             ShellEvent::ResultReplace => self.replace_selection(),
@@ -1247,7 +1262,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.display_results(&self.rows, routed.selected);
     }
 
-    fn listen_to_selection(&mut self, text: String) {
+    fn listen_to_selection(&mut self, text: String, at: Option<Point>) {
         if self.pending_selection_speech.is_some() {
             self.platform.set_result_status("Already reading aloud.");
             return;
@@ -1265,6 +1280,7 @@ impl<P: ShellPlatform> Shell<P> {
             let _ = sender.send(speaker.speak(&settings, &text));
         });
         self.pending_selection_speech = Some(receiver);
+        self.selection_speech_anchor = at;
     }
 
     fn listen_to_result(&mut self) {
@@ -1394,7 +1410,15 @@ impl<P: ShellPlatform> Shell<P> {
                     }
                 }
                 Err(TryRecvError::Empty) => self.pending_action = Some(pending),
-                Err(TryRecvError::Disconnected) => {}
+                // The request thread died without answering: explain it
+                // like an unreachable endpoint instead of leaving the
+                // waiting window up forever. A superseded action stays
+                // silent, exactly as its late reply would.
+                Err(TryRecvError::Disconnected) => {
+                    if pending.generation == self.action_generation {
+                        self.handle(ShellEvent::ActionAnswered(Err(LlmError::Unreachable)));
+                    }
+                }
             }
         }
         if let Some(receiver) = self.pending_speech.take() {
@@ -1408,7 +1432,7 @@ impl<P: ShellPlatform> Shell<P> {
             match receiver.try_recv() {
                 Ok(result) => self.handle(ShellEvent::SelectionSpeechFinished(result)),
                 Err(TryRecvError::Empty) => self.pending_selection_speech = Some(receiver),
-                Err(TryRecvError::Disconnected) => {}
+                Err(TryRecvError::Disconnected) => self.selection_speech_anchor = None,
             }
         }
         if let Some(pending) = self.pending_voices.take() {
@@ -2025,7 +2049,7 @@ impl<P: ShellPlatform> Shell<P> {
 
         if action.kind == ActionKind::Listen {
             self.supersede_action();
-            self.listen_to_selection(selection.text);
+            self.listen_to_selection(selection.text, Some(selection.point));
             return;
         }
 
@@ -2038,7 +2062,7 @@ impl<P: ShellPlatform> Shell<P> {
                 selection: None,
             });
             self.platform.set_result_status("");
-            self.platform.show_result(&issue, false);
+            self.platform.show_result_at(&issue, false, selection.point);
             return;
         }
 
@@ -2048,7 +2072,7 @@ impl<P: ShellPlatform> Shell<P> {
         let client = Arc::clone(&self.client);
         self.platform.set_result_status("");
         self.platform
-            .show_result("Waiting for the endpoint...", false);
+            .show_result_at("Waiting for the endpoint...", false, selection.point);
 
         self.action_generation = self.action_generation.wrapping_add(1);
         let generation = self.action_generation;
@@ -2076,6 +2100,7 @@ impl<P: ShellPlatform> Shell<P> {
             Ok(_) => ("The endpoint returned an empty answer.".to_string(), false),
             Err(error) => (error.message(), false),
         };
+        let anchor = self.inflight.as_ref().map(|selection| selection.point);
         let selection = self.inflight.take().filter(|_| replaceable);
         let can_replace = selection.as_ref().is_some_and(|selection| {
             selection.target.is_some_and(|target| {
@@ -2088,7 +2113,10 @@ impl<P: ShellPlatform> Shell<P> {
             selection,
         });
         self.platform.set_result_status("");
-        self.platform.show_result(&answer, can_replace);
+        match anchor {
+            Some(at) => self.platform.show_result_at(&answer, can_replace, at),
+            None => self.platform.show_result(&answer, can_replace),
+        }
     }
 
     fn replace_selection(&mut self) {
@@ -2114,6 +2142,7 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
         let answer = result.answer.clone();
+        let at = selection.point;
 
         self.platform.hide_popup();
         self.platform.hide_result();
@@ -2125,7 +2154,7 @@ impl<P: ShellPlatform> Shell<P> {
             self.pending = None;
         } else {
             self.platform.copy_text(&answer);
-            self.platform.show_result(&answer, true);
+            self.platform.show_result_at(&answer, true, at);
             self.platform
                 .set_result_status("The selection could not be replaced. The text was copied.");
         }
@@ -2184,7 +2213,7 @@ impl<P: ShellPlatform> Shell<P> {
             .filter(|(cached, _)| cached == &capture)
             .map(|(_, text)| text.clone());
         if let Some(text) = cached {
-            self.listen_to_selection(text);
+            self.listen_to_selection(text, None);
             return;
         }
         self.start_capture_ocr(capture, CaptureOcrMode::Listen);
@@ -2285,7 +2314,7 @@ impl<P: ShellPlatform> Shell<P> {
                     self.capture_text = Some((capture, trimmed.clone()));
                 }
                 if mode == CaptureOcrMode::Listen {
-                    self.listen_to_selection(trimmed);
+                    self.listen_to_selection(trimmed, None);
                 } else {
                     self.show_capture_answer(Ok(trimmed));
                 }

@@ -988,13 +988,7 @@ impl ShellPlatform for Desktop {
             return;
         }
         let size = self.popup.window().size();
-        let area = primary_work_area();
-        let x = (at.x + 16)
-            .min(area.x + area.width as i32 - size.width as i32)
-            .max(area.x);
-        let y = (at.y + 16)
-            .min(area.y + area.height as i32 - size.height as i32)
-            .max(area.y);
+        let (x, y) = anchored_position(at, size.width, size.height);
         self.popup
             .window()
             .set_position(PhysicalPosition::new(x, y));
@@ -1162,6 +1156,15 @@ impl ShellPlatform for Desktop {
         self.result
             .window()
             .with_winit_window(|window| window.focus_window());
+    }
+
+    fn show_result_at(&mut self, text: &str, can_replace: bool, at: Point) {
+        self.show_result(text, can_replace);
+        let size = self.result.window().size();
+        let (x, y) = anchored_position(at, size.width, size.height);
+        self.result
+            .window()
+            .set_position(PhysicalPosition::new(x, y));
     }
 
     fn set_result_status(&mut self, text: &str) {
@@ -2458,6 +2461,20 @@ fn toolkit_window_at(point: Point) -> bool {
     let mut process = 0u32;
     unsafe { GetWindowThreadProcessId(window, &mut process) };
     process == std::process::id()
+}
+
+/// The Popup's on-screen clamp: a window anchored at the point, pushed
+/// 16 px right and down, then kept inside the work area. The result
+/// window shares it so an Action's result opens where the Popup was.
+fn anchored_position(at: Point, width: u32, height: u32) -> (i32, i32) {
+    let area = primary_work_area();
+    let x = (at.x + 16)
+        .min(area.x + area.width as i32 - width as i32)
+        .max(area.x);
+    let y = (at.y + 16)
+        .min(area.y + area.height as i32 - height as i32)
+        .max(area.y);
+    (x, y)
 }
 
 /// The work area of the monitor holding the point, so the Loupe clamps
