@@ -31,7 +31,7 @@ The **Loupe** becomes a lens centered exactly on the cursor and glued to it as i
 
 - The lens is centered on the sampled point: its position is the point minus half its size, clamped into the work area containing the point (per-monitor, not only the primary display). The magnified frame was already captured around the point; only the window placement changes.
 - Chrome is restyled in the **Loupe** surface: the dark padded frame is removed so the image fills the window; a 1px light-gray border and rounded corners finish the edge; both crosshair line elements are deleted.
-- The hex readout chip (picker mode only) stays, anchored to the bottom edge of the image area; no other overlay elements exist.
+- The hex readout chip (picker mode only) stays, anchored to the bottom edge of the image area; no other readout elements exist.
 - The system cursor is left untouched: the hardware arrow renders above the lens at its center. No custom cursor work is done (a live magnifying OS cursor is not available through the windowing layer; the glued, centered lens is the viable equivalent).
 - Follow cadence and registration rules are unchanged: the lens moves at the existing poll cadence, positions are registered only when the lens actually becomes visible, and the picker compares exact points rather than the standalone movement throttle.
 - Magnification factor, frame capture, and **Selection mode** logic (drag probing, text confirmation) are unchanged; this spec covers appearance and placement only.
@@ -40,7 +40,7 @@ The **Loupe** becomes a lens centered exactly on the cursor and glued to it as i
 
 - Good tests assert placement math and visibility behavior, not pixels: centered positioning, edge clamping per monitor, suppression over own windows with reappearance, and picker refresh on 1px moves.
 - Position math is covered at the existing pure-function seam with unit tests extended for centering and per-monitor clamping; visibility and registration rules are covered at the Shell-with-fake-platform seam, extending the regression tests already added for suppression and picker refresh.
-- The chrome itself (border weight, corner radius, absence of crosshair) is verified visually with the existing compile-check and screenshot practice, plus a manual pass over the three states (selection drag, standalone, picker).
+- The chrome itself (border weight, corner radius, absence of crosshair) is verified visually with the existing compile-check and Capture practice, plus a manual pass over the three states (selection drag, standalone, picker).
 - Prior art: the existing **Loupe** position unit tests and the end-to-end loupe/picker tests.
 
 ## Out of Scope
@@ -48,7 +48,7 @@ The **Loupe** becomes a lens centered exactly on the cursor and glued to it as i
 - Magnification factor and frame-capture behavior.
 - **Selection mode** detection, probing throttles, and text-confirmation logic.
 - Picker click semantics beyond the readout presentation.
-- Custom OS cursor shapes or a live cursor-borne magnifier.
+- Custom OS cursor shapes or a live cursor-borne Loupe.
 - Linux presentation (the **Loupe** remains explicitly unavailable there).
 - Any change to the **Popup** behaviors; that work lives in the companion Selection Popup spec.
 
