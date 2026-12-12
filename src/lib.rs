@@ -111,8 +111,8 @@ pub trait ShellPlatform: SelectionProbe {
     fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String>;
     /// The shell event a registered hotkey id stands for, if any.
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent>;
-    /// Installs or replaces the Ctrl+C C Popup sequence: the low-level keyboard
-    /// hook while enabled, the single-chord fallback while disabled.
+    /// Installs or replaces the Ctrl+C C Popup sequence: the low-level
+    /// keyboard hook while enabled, nothing while disabled.
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String>;
     /// True when the sequence fired since the last poll.
     fn take_sequence_fired(&mut self) -> bool;
@@ -183,12 +183,6 @@ pub trait ShellPlatform: SelectionProbe {
     fn clipboard_monitoring(&self) -> bool {
         true
     }
-    /// Notice for a selected-text read that found no text, on platforms
-    /// that read the Clipboard instead of a live selection. None keeps
-    /// the silent behaviour (Windows drag-selection misses stay silent).
-    fn no_selected_text_notice(&self) -> Option<String> {
-        None
-    }
     /// Enables or disables starting at login; Ok(()) where unsupported.
     fn set_autostart(&mut self, _enabled: bool) -> Result<(), String> {
         Ok(())
@@ -250,15 +244,13 @@ pub enum ShellEvent {
     Hotkey,
     /// The Selection mode hotkey fired.
     SelectionModeHotkey,
-    /// The selected-text hotkey fired for text already selected in any app.
-    SelectedTextHotkey,
     /// The Capture hotkey fired: grab the screen and start Selection mode.
     CaptureHotkey,
     /// The user finished delimiting a Capture; where the Popup opens.
     CaptureDelimited { capture: Capture, at: Point },
     /// The standalone Loupe hotkey fired.
     LoupeHotkey,
-    /// The Ctrl+C C sequence, or its single-chord fallback, fired.
+    /// The Ctrl+C C sequence fired.
     DoubleChordHotkey,
     /// Escape was pressed inside the Bar or the Popup.
     Escape,
@@ -278,7 +270,6 @@ pub enum ShellEvent {
     HotkeysChanged {
         bar: String,
         selection_mode: String,
-        selected_text: String,
         capture: String,
         loupe: String,
         double_press: String,
@@ -669,10 +660,6 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::SelectedTextHotkey => {
-                let point = self.platform.cursor();
-                self.open_popup_at(point);
-            }
             ShellEvent::DoubleChordHotkey => self.run_direct_shortcut(),
             ShellEvent::CaptureHotkey => {
                 if self.platform.bar_visible() {
@@ -805,7 +792,6 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::HotkeysChanged {
                 bar,
                 selection_mode,
-                selected_text,
                 capture,
                 loupe,
                 double_press,
@@ -813,14 +799,12 @@ impl<P: ShellPlatform> Shell<P> {
                 let (
                     Some(bar),
                     Some(selection_mode),
-                    Some(selected_text),
                     Some(capture),
                     Some(loupe),
                     Some(double_press),
                 ) = (
                     Chord::parse(&bar),
                     Chord::parse(&selection_mode),
-                    Chord::parse(&selected_text),
                     Chord::parse(&capture),
                     Chord::parse(&loupe),
                     Chord::parse(&double_press),
@@ -832,7 +816,6 @@ impl<P: ShellPlatform> Shell<P> {
                 let hotkeys = Hotkeys {
                     bar,
                     selection_mode,
-                    selected_text,
                     capture,
                     loupe,
                     double_press,
@@ -1637,9 +1620,9 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in
-    /// order: already-seen sequences, our own suppressed writes (the
-    /// simulated-copy/restore cycle and re-copies), producer-excluded
-    /// content, and text copied while a password field has focus.
+    /// order: already-seen sequences, our own suppressed writes
+    /// (re-copies), producer-excluded content, and text copied while a
+    /// password field has focus.
     fn drain_clipboard_changes(&mut self) {
         let mut changed = false;
         while let Some(observation) = self.platform.clipboard_change() {
@@ -1686,20 +1669,9 @@ impl<P: ShellPlatform> Shell<P> {
         if self.foreground_fullscreen() {
             return;
         }
-        let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
-            // Copy-first platforms (Linux) explain the empty Clipboard
-            // instead of silently doing nothing; Windows degrades silently.
-            if let Some(notice) = self.platform.no_selected_text_notice() {
-                self.handle(ShellEvent::Notice(notice));
-            }
             return;
         };
-        // A changed sequence means the simulated copy and its restore wrote
-        // to the Clipboard: never let either write enter the lists.
-        if self.platform.clipboard_sequence() != sequence_before {
-            self.suppress_own_clipboard_write();
-        }
         let target = self.platform.selection_target(point);
         self.pending = Some(PendingSelection {
             text: selection.text,
@@ -1735,13 +1707,9 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
         let point = self.platform.cursor();
-        let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
             return;
         };
-        if self.platform.clipboard_sequence() != sequence_before {
-            self.suppress_own_clipboard_write();
-        }
         if selection.text != copied {
             return;
         }
@@ -2148,7 +2116,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_result();
         if self.platform.insert_into(target, &answer) {
             // Long replacements paste through the Clipboard; suppress our
-            // own writes like the simulated-copy cycle above.
+            // own writes like the re-copies above.
             self.suppress_own_clipboard_write();
             self.result = None;
             self.pending = None;

@@ -103,7 +103,6 @@ use crate::{
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
-    selected_text: Option<u32>,
     capture: Option<u32>,
     loupe: Option<u32>,
 }
@@ -136,8 +135,6 @@ pub struct Desktop {
     hotkey_ids: Option<HotkeyIds>,
     #[cfg(windows)]
     sequence_hook: Option<SequenceHook>,
-    #[cfg(windows)]
-    fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
     #[cfg(windows)]
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
@@ -205,8 +202,6 @@ impl Desktop {
             hotkey_ids: None,
             #[cfg(windows)]
             sequence_hook: None,
-            #[cfg(windows)]
-            fallback_hotkey: None,
             #[cfg(windows)]
             previous_foreground: None,
             icons: HashMap::new(),
@@ -399,7 +394,6 @@ impl Desktop {
                 ShellEvent::HotkeysChanged {
                     bar: hotkeys.bar.to_string(),
                     selection_mode: hotkeys.selection_mode.to_string(),
-                    selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
                     double_press: hotkeys.double_press.to_string(),
@@ -698,7 +692,6 @@ impl ShellPlatform for Desktop {
         let mut ids = HotkeyIds {
             bar: bar.id(),
             selection_mode: None,
-            selected_text: None,
             capture: None,
             loupe: None,
         };
@@ -710,11 +703,6 @@ impl ShellPlatform for Desktop {
                 "Selection mode",
                 &hotkeys.selection_mode,
                 &mut ids.selection_mode,
-            ),
-            (
-                "Selected text",
-                &hotkeys.selected_text,
-                &mut ids.selected_text,
             ),
             ("Capture", &hotkeys.capture, &mut ids.capture),
             ("Loupe", &hotkeys.loupe, &mut ids.loupe),
@@ -803,14 +791,8 @@ impl ShellPlatform for Desktop {
         // Honest unavailable state: ashpd's Clipboard portal needs an
         // InputCapture/RemoteDesktop session, so no standalone Linux
         // Clipboard feed exists here. The Bar shows the notice from
-        // ticket 12 instead of an empty list. The copy-first Popup read
-        // below is a one-off read, not monitoring.
+        // ticket 12 instead of an empty list.
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn no_selected_text_notice(&self) -> Option<String> {
-        Some(crate::linux_portal::copy_first_notice())
     }
 
     #[cfg(target_os = "linux")]
@@ -894,20 +876,11 @@ impl ShellPlatform for Desktop {
     }
     #[cfg(windows)]
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
-        if self
-            .fallback_hotkey
-            .as_ref()
-            .is_some_and(|(_, hotkey)| hotkey.id() == id)
-        {
-            return Some(ShellEvent::DoubleChordHotkey);
-        }
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
         } else if Some(id) == ids.selection_mode {
             Some(ShellEvent::SelectionModeHotkey)
-        } else if Some(id) == ids.selected_text {
-            Some(ShellEvent::SelectedTextHotkey)
         } else if Some(id) == ids.capture {
             Some(ShellEvent::CaptureHotkey)
         } else if Some(id) == ids.loupe {
@@ -920,10 +893,6 @@ impl ShellPlatform for Desktop {
     #[cfg(windows)]
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
         self.sequence_hook = None;
-        if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
-            let _ = manager.unregister_all(&[hotkey]);
-        }
-
         if sequences.enabled {
             let binding = double_chord::binding_for(&sequences.chord, sequences.window_ms)
                 .ok_or_else(|| {
@@ -933,18 +902,6 @@ impl ShellPlatform for Desktop {
                     )
                 })?;
             self.sequence_hook = Some(SequenceHook::install(binding)?);
-        } else {
-            let manager =
-                GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-            let hotkey = chord_hotkey(&sequences.chord)
-                .ok_or_else(|| format!("{} is not a supported key", sequences.chord.to_text()))?;
-            manager.register(hotkey).map_err(|error| {
-                format!(
-                    "{} single-chord fallback: {error}",
-                    sequences.chord.to_text()
-                )
-            })?;
-            self.fallback_hotkey = Some((manager, hotkey));
         }
         Ok(())
     }
@@ -1418,8 +1375,6 @@ impl ShellPlatform for Desktop {
             .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
         self.settings
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
-        self.settings
-            .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
         self.settings
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings
@@ -2245,14 +2200,6 @@ impl SelectionProbe for Desktop {
         self.selection.clipboard_payload()
     }
 
-    fn simulate_copy(&mut self) -> Option<String> {
-        self.selection.simulate_copy()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        self.selection.restore_clipboard(prior);
-    }
-
     fn selection_target(&self, point: Point) -> Option<Target> {
         self.selection.selection_target(point)
     }
@@ -2322,19 +2269,6 @@ impl SelectionProbe for Desktop {
         }
         ClipboardPayload::Empty
     }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        // Copy-first reading: the user already copied, so this "copy" is
-        // a plain Clipboard read. Nothing is simulated or written, and
-        // restore_clipboard below stays a no-op. Empty or non-text
-        // content reads as None and the shell shows the copy-first notice.
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
-            return None;
-        };
-        clipboard.get_text().ok()
-    }
-
-    fn restore_clipboard(&mut self, _prior: &ClipboardPayload) {}
 }
 #[cfg(windows)]
 const LENS: i32 = 41;

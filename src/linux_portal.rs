@@ -3,9 +3,8 @@
 //! Clipboard note: ashpd 0.14's Clipboard portal exists, but every method
 //! needs a session implementing IsClipboardSession - ashpd registers only
 //! InputCapture and RemoteDesktop, whose sessions need a device grant.
-//! That is not a standalone Clipboard reader, so the selected-text flow
-//! here is copy-first everywhere: the user copies, the hotkey reads the
-//! Clipboard. Nothing on this path ever simulates Ctrl+C.
+//! That is not a standalone Clipboard reader, so Clipboard monitoring is
+//! unavailable here. Nothing on this path ever simulates Ctrl+C.
 
 use std::path::Path;
 
@@ -16,11 +15,9 @@ use crate::ShellEvent;
 
 /// The shortcut ids bound through the GlobalShortcuts portal.
 pub const BAR_SHORTCUT_ID: &str = "bar";
-pub const SELECTED_TEXT_SHORTCUT_ID: &str = "selected-text";
 pub const DOUBLE_PRESS_SHORTCUT_ID: &str = "double-press";
 /// The platform-neutral ids the portal shortcuts answer to.
 pub const BAR_PORTAL_ID: u32 = 1;
-pub const SELECTED_TEXT_PORTAL_ID: u32 = 2;
 pub const DOUBLE_PRESS_PORTAL_ID: u32 = 3;
 
 /// The portal trigger for a chord, e.g. ALT+space for Alt+Space.
@@ -72,12 +69,6 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
         trigger: portal_trigger(&bar_chord),
     }];
     let mut refusals = Vec::new();
-    if hotkeys.selected_text != bar_chord {
-        plan.push(ShortcutPlan {
-            id: SELECTED_TEXT_SHORTCUT_ID,
-            trigger: portal_trigger(&hotkeys.selected_text),
-        });
-    }
     if sequences.enabled {
         let chord = &hotkeys.double_press;
         if is_ctrl_c(chord) {
@@ -85,7 +76,7 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
                 "The double-press chord cannot be Ctrl+C, so it is not bound. Ctrl+C keeps copying; choose another chord in Settings."
                     .to_string(),
             );
-        } else if *chord != bar_chord && *chord != hotkeys.selected_text {
+        } else if *chord != bar_chord {
             plan.push(ShortcutPlan {
                 id: DOUBLE_PRESS_SHORTCUT_ID,
                 trigger: portal_trigger(chord),
@@ -100,14 +91,12 @@ pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutP
 pub fn event_for_shortcut(id: &str) -> Option<ShellEvent> {
     match id {
         BAR_SHORTCUT_ID => Some(ShellEvent::Hotkey),
-        SELECTED_TEXT_SHORTCUT_ID => Some(ShellEvent::SelectedTextHotkey),
         _ => None,
     }
 }
 pub fn event_for_portal_id(id: u32) -> Option<ShellEvent> {
     match id {
         BAR_PORTAL_ID => Some(ShellEvent::Hotkey),
-        SELECTED_TEXT_PORTAL_ID => Some(ShellEvent::SelectedTextHotkey),
         _ => None,
     }
 }
@@ -122,11 +111,6 @@ pub fn registration_notice(detail: &str) -> String {
     format!("The Bar hotkey could not be registered ({detail}). The Bar still opens from the tray icon.")
 }
 
-/// The notice shown when the copy-first Clipboard holds no text.
-pub fn copy_first_notice() -> String {
-    "No copied text to act on. Copy some text first, then press the hotkey again: the Popup works on the copied text.".to_string()
-}
-
 /// The notice shown when no StatusNotifierWatcher owns the session bus,
 /// so the tray icon has nowhere to appear (GNOME without the extension).
 pub fn tray_watcher_notice() -> String {
@@ -136,7 +120,7 @@ pub fn tray_watcher_notice() -> String {
 /// Outcome of one dedicated-chord press.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PressOutcome {
-    /// First press: the single binding is deferred until the window ends.
+    /// First press: waiting to see whether a second press follows.
     FirstPending,
     /// Second press inside the window: the double binding fires now.
     DoubleFired,
@@ -171,7 +155,7 @@ impl PressCounter {
     }
 
     /// True once a pending single press has outlived the window; the
-    /// caller then fires the single binding and the press is consumed.
+    /// press is consumed without firing anything.
     pub fn poll_expiry(&mut self, at_ms: u64) -> bool {
         if let Some(since) = self.pending_since {
             if at_ms >= since && at_ms - since > self.window_ms {
@@ -312,12 +296,8 @@ async fn run_portal_shortcuts(
     let descriptions = [
         (BAR_SHORTCUT_ID, "Open the Bar"),
         (
-            SELECTED_TEXT_SHORTCUT_ID,
-            "Open the Popup for the copied text",
-        ),
-        (
             DOUBLE_PRESS_SHORTCUT_ID,
-            "Open the Popup for the copied text (double press)",
+            "Run the configured Action for the copied text (double press)",
         ),
     ];
     let shortcuts: Vec<NewShortcut> = plan
@@ -375,11 +355,9 @@ async fn run_portal_shortcuts(
                 }
             }
             _ = &mut tick => {
-                if counter.poll_expiry(now_ms()) {
-                    if events.send(ShellEvent::SelectedTextHotkey).is_err() {
-                        return Ok(());
-                    }
-                }
+                // A lone press fires nothing: only a double press runs
+                // the configured Action.
+                let _ = counter.poll_expiry(now_ms());
             }
         }
     }
@@ -507,39 +485,29 @@ pub fn spawn_tray_watcher_check(events: std::sync::mpsc::Sender<ShellEvent>) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_from_png, copy_first_notice, event_for_portal_id, event_for_shortcut,
-        file_path_of_uri, is_ctrl_c, portal_trigger, registration_notice, shortcut_plan,
-        tray_watcher_notice, unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
-        SELECTED_TEXT_PORTAL_ID,
+        capture_from_png, event_for_portal_id, event_for_shortcut, file_path_of_uri, is_ctrl_c,
+        portal_trigger, registration_notice, shortcut_plan, tray_watcher_notice,
+        unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
     };
     use crate::hotkeys::{Chord, Hotkeys};
     use crate::settings::Sequences;
     use std::io::Cursor;
 
     #[test]
-    fn the_plan_binds_bar_selected_text_and_the_dedicated_chord() {
+    fn the_plan_binds_bar_and_the_dedicated_chord() {
         let (plan, refusals) = shortcut_plan(&Hotkeys::default(), &Sequences::default());
         let ids: Vec<&str> = plan.iter().map(|planned| planned.id).collect();
-        assert_eq!(ids, ["bar", "selected-text", "double-press"]);
+        assert_eq!(ids, ["bar", "double-press"]);
         assert_eq!(plan[0].trigger, "ALT+space");
-        assert_eq!(plan[1].trigger, "CTRL+ALT+w");
-        assert_eq!(plan[2].trigger, "CTRL+ALT+c");
+        assert_eq!(plan[1].trigger, "CTRL+ALT+c");
         assert!(refusals.is_empty());
         assert!(matches!(
             event_for_shortcut("bar"),
             Some(crate::ShellEvent::Hotkey)
         ));
         assert!(matches!(
-            event_for_shortcut("selected-text"),
-            Some(crate::ShellEvent::SelectedTextHotkey)
-        ));
-        assert!(matches!(
             event_for_portal_id(BAR_PORTAL_ID),
             Some(crate::ShellEvent::Hotkey)
-        ));
-        assert!(matches!(
-            event_for_portal_id(SELECTED_TEXT_PORTAL_ID),
-            Some(crate::ShellEvent::SelectedTextHotkey)
         ));
         assert!(event_for_shortcut("ctrl-c").is_none());
         assert!(event_for_shortcut("double-press").is_none());
@@ -597,13 +565,12 @@ mod tests {
     }
 
     #[test]
-    fn notices_name_the_copy_first_flow_and_the_missing_watcher() {
+    fn notices_name_the_missing_watcher() {
         assert_eq!(
             unavailable_notice("the Loupe"),
             "the Loupe is unavailable on this desktop"
         );
         assert!(registration_notice("no portal").contains("no portal"));
-        assert!(copy_first_notice().contains("Copy some text first"));
         assert!(tray_watcher_notice().contains("StatusNotifierWatcher"));
         assert!(tray_watcher_notice().contains("AppIndicator"));
     }
