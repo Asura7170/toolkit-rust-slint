@@ -2411,6 +2411,56 @@ fn a_new_selection_reanchors_an_open_popup_without_hiding_it() {
 }
 
 #[test]
+fn escape_pressed_before_the_popup_opens_does_not_dismiss_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    // Escape with no Popup open: its press went in before any Popup.
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens");
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the stale Escape seen at opening does not dismiss it"
+    );
+
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(shell.platform().popup_visible, "still open after the release");
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "a new Escape pressed after opening dismisses it"
+    );
+    shell.platform_mut().escape = false;
+}
+
+#[test]
+fn a_short_escape_tap_after_the_popup_opens_still_dismisses_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    // One poll of Escape: a tap shorter than the 25 ms poll interval,
+    // carried by the pressed-since-last-read bit on the real platform.
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "the tap dismisses it");
+    shell.platform_mut().escape = false;
+}
+
+#[test]
 fn escape_by_polling_dismisses_the_automatic_popup() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));

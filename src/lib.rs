@@ -419,6 +419,10 @@ pub struct Shell<P: ShellPlatform> {
     /// True while the shown Popup is the automatic, never-focused one:
     /// only then does an outside press dismiss it by polling.
     auto_popup_open: bool,
+    /// Escape state recorded when the Popup opened and on each poll
+    /// while it is visible: only a press edge after opening dismisses
+    /// it, never a tap that landed before it appeared.
+    escape_was_down: bool,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
     editor_icon: Option<ActionIcon>,
@@ -593,6 +597,7 @@ impl<P: ShellPlatform> Shell<P> {
             auto_candidate: None,
             auto_shown: None,
             auto_popup_open: false,
+            escape_was_down: false,
             inflight: None,
             actions,
             editor_icon: None,
@@ -1493,9 +1498,14 @@ impl<P: ShellPlatform> Shell<P> {
             self.dismiss_popup();
             return;
         }
-        if self.platform.popup_visible() && self.platform.escape_pressed() {
-            self.dismiss_popup();
-            return;
+        if self.platform.popup_visible() {
+            let escape_now = self.platform.escape_pressed();
+            let escape_edge = escape_now && !self.escape_was_down;
+            self.escape_was_down = escape_now;
+            if escape_edge {
+                self.dismiss_popup();
+                return;
+            }
         }
         if self.selection_mode {
             return;
@@ -1571,6 +1581,9 @@ impl<P: ShellPlatform> Shell<P> {
         });
         self.auto_shown = Some((text, current.end));
         self.auto_popup_open = true;
+        // Baseline: reading Escape here also consumes any press that
+        // landed before the Popup appeared, so it cannot dismiss it.
+        self.escape_was_down = self.platform.escape_pressed();
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, false);
     }
@@ -1697,6 +1710,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.auto_candidate = None;
         self.auto_shown = None;
         self.auto_popup_open = false;
+        self.escape_was_down = self.platform.escape_pressed();
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, true);
     }
