@@ -91,6 +91,7 @@ struct FakePlatform {
     downloads: Vec<DownloadCandidate>,
     opened: Vec<LaunchTarget>,
     foreground: Option<PathBuf>,
+    fullscreen: bool,
     favorites: Vec<Favorite>,
     clipboard_changes: std::collections::VecDeque<toolkit::lists::ClipboardObservation>,
     clipboard_seq: u32,
@@ -183,6 +184,7 @@ impl FakePlatform {
             downloads: Vec::new(),
             opened: Vec::new(),
             foreground: None,
+            fullscreen: false,
             favorites: Vec::new(),
             clipboard_changes: std::collections::VecDeque::new(),
             clipboard_seq: 0,
@@ -510,6 +512,10 @@ impl ShellPlatform for FakePlatform {
 
     fn foreground_app(&mut self) -> Option<PathBuf> {
         self.foreground.clone()
+    }
+
+    fn foreground_fullscreen(&self) -> bool {
+        self.fullscreen
     }
 
     fn clear_query(&mut self) {}
@@ -1643,6 +1649,160 @@ fn automatic_popup_never_appears_in_a_password_field() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn automatic_popup_stays_silent_while_a_fullscreen_window_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible, "no Popup over fullscreen");
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        0,
+        "the selection is not even read"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "the silenced release is dropped, not replayed"
+    );
+}
+
+#[test]
+fn no_result_window_appears_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A long selected paragraph.".to_string());
+    platform.target = Some(Target(3));
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.platform_mut().fullscreen = true;
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        !shell.platform().result_visible,
+        "no result window over fullscreen"
+    );
+    assert!(chat.calls().is_empty(), "the Action does not even run");
+
+    shell.platform_mut().fullscreen = false;
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        shell.platform().result_visible,
+        "waiting shows off fullscreen"
+    );
+    shell.platform_mut().fullscreen = true;
+    poll_until(&mut shell, |platform| !platform.result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint..."),
+        "the late answer is dropped, not shown"
+    );
+}
+
+#[test]
+fn notices_show_no_result_window_while_fullscreen_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Notice("A notice.".to_string()));
+
+    assert!(
+        !shell.platform().result_visible,
+        "no notice over fullscreen"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    shell.handle(ShellEvent::Notice("A notice.".to_string()));
+    assert!(shell.platform().result_visible);
+    assert_eq!(shell.platform().result_text.as_deref(), Some("A notice."));
+}
+
+#[test]
+fn a_failed_listen_shows_no_notice_while_fullscreen_is_in_front() {
+    let speaker = Arc::new(FakeSpeaker {
+        spoken: Arc::new(Mutex::new(Vec::new())),
+        failure: Some("Speech is unavailable: no provider could speak.".to_string()),
+        voices: Vec::new(),
+    });
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+    shell.platform_mut().fullscreen = true;
+    poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
+    shell.poll();
+
+    assert!(
+        !shell.platform().result_visible,
+        "no notice over fullscreen"
+    );
+    assert_eq!(shell.platform().result_text, None);
+}
+
+#[test]
+fn the_chord_opens_no_popup_while_fullscreen_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 30, y: 40 };
+    platform.sequence_fired = true;
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the chord stays silent over fullscreen"
+    );
+    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(
+        !shell.platform().popup_visible,
+        "the selected-text hotkey shares the same silence"
+    );
+}
+
+#[test]
+fn dragging_a_window_never_raises_the_popup_without_a_selection() {
+    // A window drag (a video player included) reports no selection: the
+    // focused element has no text selection to read back.
+    let mut platform = FakePlatform::new();
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "a window drag is not a text selection"
+    );
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        1,
+        "the real selection was asked and came back empty"
+    );
 }
 
 #[test]
