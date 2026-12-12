@@ -278,29 +278,22 @@ pub fn decode_png(png: &[u8]) -> Option<Capture> {
     })
 }
 
-/// Clipboard Bar mode (p + space) over the shared memory-only lists.
-pub struct ClipboardProvider(pub Rc<RefCell<StoredLists>>);
+/// One memory-only list Bar mode (Clipboard p + space, Capture x + space)
+/// over the shared lists; the mode picks which rows are listed.
+pub struct StoredListsProvider {
+    lists: Rc<RefCell<StoredLists>>,
+    mode: Mode,
+}
 
-impl ResultProvider for ClipboardProvider {
-    fn mode(&self) -> Option<Mode> {
-        Some(Mode::Clipboard)
-    }
-
-    fn leading(&self, _query: &str) -> Option<Row> {
-        None
-    }
-
-    fn mode_rows(&self, _query: &str) -> Vec<Row> {
-        self.0.borrow().clipboard_rows()
+impl StoredListsProvider {
+    pub fn new(lists: Rc<RefCell<StoredLists>>, mode: Mode) -> Self {
+        Self { lists, mode }
     }
 }
 
-/// Capture Bar mode (x + space) over the same lists.
-pub struct CaptureProvider(pub Rc<RefCell<StoredLists>>);
-
-impl ResultProvider for CaptureProvider {
+impl ResultProvider for StoredListsProvider {
     fn mode(&self) -> Option<Mode> {
-        Some(Mode::Capture)
+        Some(self.mode)
     }
 
     fn leading(&self, _query: &str) -> Option<Row> {
@@ -308,7 +301,11 @@ impl ResultProvider for CaptureProvider {
     }
 
     fn mode_rows(&self, _query: &str) -> Vec<Row> {
-        self.0.borrow().capture_rows()
+        match self.mode {
+            Mode::Clipboard => self.lists.borrow().clipboard_rows(),
+            Mode::Capture => self.lists.borrow().capture_rows(),
+            _ => Vec::new(),
+        }
     }
 }
 
@@ -448,5 +445,24 @@ mod tests {
     fn png_encoding_refuses_a_truncated_buffer() {
         assert_eq!(encode_png(2, 2, &[0, 0, 0, 255]), None);
         assert!(encode_png(1, 1, &[0, 0, 0, 255]).is_some());
+    }
+
+    #[test]
+    fn one_parameterised_provider_lists_clipboard_and_captures_by_mode() {
+        use crate::routing::{Mode, ResultProvider};
+        use std::rc::Rc;
+        let lists = Rc::new(std::cell::RefCell::new(super::StoredLists::new(20, 10)));
+        lists.borrow_mut().record_clipboard(text_entry("copied text"));
+        lists.borrow_mut().record_capture(&solid(1, 1, [1, 2, 3, 255]));
+
+        let clipboard = super::StoredListsProvider::new(lists.clone(), Mode::Clipboard);
+        assert_eq!(clipboard.mode(), Some(Mode::Clipboard));
+        assert_eq!(clipboard.leading("x"), None);
+        assert_eq!(clipboard.mode_rows("").len(), 1);
+        assert_eq!(clipboard.mode_rows("")[0].title, "copied text");
+
+        let captures = super::StoredListsProvider::new(lists, Mode::Capture);
+        assert_eq!(captures.mode(), Some(Mode::Capture));
+        assert_eq!(captures.mode_rows("")[0].title, "Capture 1x1");
     }
 }
