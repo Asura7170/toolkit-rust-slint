@@ -83,9 +83,6 @@ struct FakePlatform {
     classic: Option<String>,
     surface: Surface,
     clipboard: ClipboardPayload,
-    simulated_text: Option<String>,
-    simulate_calls: usize,
-    restored: Vec<ClipboardPayload>,
     still_there: bool,
     target: Option<Target>,
     inserted_into: Vec<(Target, String)>,
@@ -100,7 +97,6 @@ struct FakePlatform {
     clipboard_seq: u32,
     loopback_clipboard: bool,
     monitoring: bool,
-    no_text_notice: Option<String>,
     autostart_calls: Vec<bool>,
     autostart_error: Option<String>,
     autostart: Option<bool>,
@@ -181,9 +177,6 @@ impl FakePlatform {
             classic: None,
             surface: Surface::Other,
             clipboard: ClipboardPayload::Text("prior clipboard".to_string()),
-            simulated_text: None,
-            simulate_calls: 0,
-            restored: Vec::new(),
             still_there: false,
             target: None,
             inserted_into: Vec::new(),
@@ -198,7 +191,6 @@ impl FakePlatform {
             clipboard_seq: 0,
             loopback_clipboard: false,
             monitoring: true,
-            no_text_notice: None,
             autostart_calls: Vec::new(),
             autostart_error: None,
             autostart: None,
@@ -416,10 +408,6 @@ impl ShellPlatform for FakePlatform {
         self.monitoring
     }
 
-    fn no_selected_text_notice(&self) -> Option<String> {
-        self.no_text_notice.clone()
-    }
-
     fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
         self.autostart_calls.push(enabled);
         if let Some(error) = &self.autostart_error {
@@ -569,23 +557,6 @@ impl SelectionProbe for FakePlatform {
 
     fn clipboard_payload(&self) -> ClipboardPayload {
         self.clipboard.clone()
-    }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        self.simulate_calls += 1;
-        if self.loopback_clipboard {
-            if let Some(text) = &self.simulated_text {
-                self.push_clipboard_change(ClipboardPayload::Text(text.clone()), false);
-            }
-        }
-        self.simulated_text.clone()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        self.restored.push(prior.clone());
-        if self.loopback_clipboard {
-            self.push_clipboard_change(prior.clone(), false);
-        }
     }
 
     fn selection_target(&self, _point: Point) -> Option<Target> {
@@ -1339,11 +1310,6 @@ fn two_identical_copies_run_the_configured_action_without_a_popup() {
         shell.platform().result_can_replace,
         "the copied text keeps its target, so Replace stays available"
     );
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "UI Automation saw the text the first Ctrl+C copied"
-    );
     assert!(!shell.platform().popup_visible);
 }
 
@@ -1577,11 +1543,6 @@ fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
         ["Listen", "Summarize", "Translate"]
     );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "UI Automation needed no copy"
-    );
     assert!(!shell.selection_mode(), "one drag ends Selection mode");
 }
 
@@ -1611,11 +1572,6 @@ fn automatic_popup_opens_on_mouse_release_at_the_selection_end_without_a_copy() 
         "anchored at the bottom-right of the selection end"
     );
     assert_eq!(shell.platform().current_calls.get(), 1);
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "detection never simulates a copy"
-    );
 }
 
 #[test]
@@ -1908,11 +1864,6 @@ fn a_keyboard_selection_raises_the_popup_after_it_settles() {
         Some(Point { x: 320, y: 260 }),
         "anchored at the bottom-right of the selection end"
     );
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "detection never simulates a copy"
-    );
 }
 
 #[test]
@@ -2002,7 +1953,6 @@ fn a_double_clicked_word_raises_the_popup_immediately() {
     );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 320, y: 260 }));
     assert_eq!(shell.platform().current_calls.get(), 1);
-    assert_eq!(shell.platform().simulate_calls, 0);
 }
 
 #[test]
@@ -2238,7 +2188,6 @@ fn a_password_selection_yields_nothing_and_no_popup() {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Password;
     platform.classic = Some("hunter2".to_string());
-    platform.simulated_text = Some("also secret".to_string());
     platform.target = Some(Target(7));
     let mut shell = Shell::new(platform);
 
@@ -2247,19 +2196,12 @@ fn a_password_selection_yields_nothing_and_no_popup() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "a password never falls back to a simulated copy"
-    );
-    assert!(shell.platform().restored.is_empty());
 }
 
 #[test]
-fn a_terminal_selection_gets_no_simulated_copy_and_no_popup() {
+fn a_terminal_selection_without_ui_text_gets_no_popup() {
     let mut platform = FakePlatform::new();
     platform.surface = Surface::Terminal;
-    platform.simulated_text = Some("would be an interrupt".to_string());
     let mut shell = Shell::new(platform);
 
     shell.handle(ShellEvent::SelectionModeHotkey);
@@ -2267,18 +2209,12 @@ fn a_terminal_selection_gets_no_simulated_copy_and_no_popup() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "Ctrl+C in a terminal is an interrupt, never a copy"
-    );
 }
 
 #[test]
-fn a_file_clipboard_blocks_the_simulated_copy() {
+fn a_drag_without_a_readable_selection_gets_no_popup() {
     let mut platform = FakePlatform::new();
     platform.clipboard = ClipboardPayload::Files;
-    platform.simulated_text = Some("not read".to_string());
     let mut shell = Shell::new(platform);
 
     shell.handle(ShellEvent::SelectionModeHotkey);
@@ -2286,7 +2222,6 @@ fn a_file_clipboard_blocks_the_simulated_copy() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(shell.platform().simulate_calls, 0);
 }
 
 #[test]
@@ -2478,27 +2413,6 @@ fn escape_dismisses_the_popup() {
 
     assert!(!shell.platform().popup_visible);
     assert!(!shell.selection_mode());
-}
-
-#[test]
-fn copy_first_platform_shows_a_notice_instead_of_a_phantom_popup() {
-    let mut platform = FakePlatform::new();
-    platform.no_text_notice =
-        Some("Copy some text first, then press the hotkey again.".to_string());
-    platform.clipboard = ClipboardPayload::Empty;
-    let mut shell = Shell::with_settings(platform, Settings::default(), None);
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-
-    assert!(
-        !shell.platform().popup_visible,
-        "no Popup without copied text"
-    );
-    assert!(shell.platform().result_visible);
-    assert_eq!(
-        shell.platform().result_text.as_deref(),
-        Some("Copy some text first, then press the hotkey again.")
-    );
 }
 
 #[test]
@@ -4095,27 +4009,6 @@ fn text_copied_from_a_password_field_is_skipped() {
     shell.handle(ShellEvent::QueryEdited("p ".to_string()));
 
     assert_eq!(shell.platform().rows[0].title, "No copies yet");
-}
-
-#[test]
-fn the_simulated_copy_and_restore_cycle_never_enters_the_lists() {
-    let mut shell = Shell::new(FakePlatform::new());
-    shell.platform_mut().loopback_clipboard = true;
-    shell.platform_mut().simulated_text = Some("selected words".to_string());
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-    assert!(
-        shell.platform().popup_visible,
-        "the selection still opens the Popup"
-    );
-    shell.poll();
-
-    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
-    assert_eq!(
-        shell.platform().rows[0].title,
-        "No copies yet",
-        "neither the simulated copy nor the restore write is listed"
-    );
 }
 
 #[test]

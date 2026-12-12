@@ -803,14 +803,8 @@ impl ShellPlatform for Desktop {
         // Honest unavailable state: ashpd's Clipboard portal needs an
         // InputCapture/RemoteDesktop session, so no standalone Linux
         // Clipboard feed exists here. The Bar shows the notice from
-        // ticket 12 instead of an empty list. The copy-first Popup read
-        // below is a one-off read, not monitoring.
+        // ticket 12 instead of an empty list.
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn no_selected_text_notice(&self) -> Option<String> {
-        Some(crate::linux_portal::copy_first_notice())
     }
 
     #[cfg(target_os = "linux")]
@@ -2242,14 +2236,6 @@ impl SelectionProbe for Desktop {
         self.selection.clipboard_payload()
     }
 
-    fn simulate_copy(&mut self) -> Option<String> {
-        self.selection.simulate_copy()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        self.selection.restore_clipboard(prior);
-    }
-
     fn selection_target(&self, point: Point) -> Option<Target> {
         self.selection.selection_target(point)
     }
@@ -2319,19 +2305,6 @@ impl SelectionProbe for Desktop {
         }
         ClipboardPayload::Empty
     }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        // Copy-first reading: the user already copied, so this "copy" is
-        // a plain Clipboard read. Nothing is simulated or written, and
-        // restore_clipboard below stays a no-op. Empty or non-text
-        // content reads as None and the shell shows the copy-first notice.
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
-            return None;
-        };
-        clipboard.get_text().ok()
-    }
-
-    fn restore_clipboard(&mut self, _prior: &ClipboardPayload) {}
 }
 #[cfg(windows)]
 const LENS: i32 = 41;

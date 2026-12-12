@@ -3,9 +3,8 @@
 //! Clipboard note: ashpd 0.14's Clipboard portal exists, but every method
 //! needs a session implementing IsClipboardSession - ashpd registers only
 //! InputCapture and RemoteDesktop, whose sessions need a device grant.
-//! That is not a standalone Clipboard reader, so the selected-text flow
-//! here is copy-first everywhere: the user copies, the hotkey reads the
-//! Clipboard. Nothing on this path ever simulates Ctrl+C.
+//! That is not a standalone Clipboard reader, so Clipboard monitoring is
+//! unavailable here. Nothing on this path ever simulates Ctrl+C.
 
 use std::path::Path;
 
@@ -120,11 +119,6 @@ pub fn unavailable_notice(capability: &str) -> String {
 /// The notice shown when the Bar hotkey registration failed.
 pub fn registration_notice(detail: &str) -> String {
     format!("The Bar hotkey could not be registered ({detail}). The Bar still opens from the tray icon.")
-}
-
-/// The notice shown when the copy-first Clipboard holds no text.
-pub fn copy_first_notice() -> String {
-    "No copied text to act on. Copy some text first, then press the hotkey again: the Popup works on the copied text.".to_string()
 }
 
 /// The notice shown when no StatusNotifierWatcher owns the session bus,
@@ -507,10 +501,9 @@ pub fn spawn_tray_watcher_check(events: std::sync::mpsc::Sender<ShellEvent>) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_from_png, copy_first_notice, event_for_portal_id, event_for_shortcut,
-        file_path_of_uri, is_ctrl_c, portal_trigger, registration_notice, shortcut_plan,
-        tray_watcher_notice, unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
-        SELECTED_TEXT_PORTAL_ID,
+        capture_from_png, event_for_portal_id, event_for_shortcut, file_path_of_uri, is_ctrl_c,
+        portal_trigger, registration_notice, shortcut_plan, tray_watcher_notice,
+        unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID, SELECTED_TEXT_PORTAL_ID,
     };
     use crate::hotkeys::{Chord, Hotkeys};
     use crate::settings::Sequences;
@@ -597,13 +590,12 @@ mod tests {
     }
 
     #[test]
-    fn notices_name_the_copy_first_flow_and_the_missing_watcher() {
+    fn notices_name_the_missing_watcher() {
         assert_eq!(
             unavailable_notice("the Loupe"),
             "the Loupe is unavailable on this desktop"
         );
         assert!(registration_notice("no portal").contains("no portal"));
-        assert!(copy_first_notice().contains("Copy some text first"));
         assert!(tray_watcher_notice().contains("StatusNotifierWatcher"));
         assert!(tray_watcher_notice().contains("AppIndicator"));
     }

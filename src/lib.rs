@@ -176,12 +176,6 @@ pub trait ShellPlatform: SelectionProbe {
     fn clipboard_monitoring(&self) -> bool {
         true
     }
-    /// Notice for a selected-text read that found no text, on platforms
-    /// that read the Clipboard instead of a live selection. None keeps
-    /// the silent behaviour (Windows drag-selection misses stay silent).
-    fn no_selected_text_notice(&self) -> Option<String> {
-        None
-    }
     /// Enables or disables starting at login; Ok(()) where unsupported.
     fn set_autostart(&mut self, _enabled: bool) -> Result<(), String> {
         Ok(())
@@ -1613,9 +1607,9 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in
-    /// order: already-seen sequences, our own suppressed writes (the
-    /// simulated-copy/restore cycle and re-copies), producer-excluded
-    /// content, and text copied while a password field has focus.
+    /// order: already-seen sequences, our own suppressed writes
+    /// (re-copies), producer-excluded content, and text copied while a
+    /// password field has focus.
     fn drain_clipboard_changes(&mut self) {
         let mut changed = false;
         while let Some(observation) = self.platform.clipboard_change() {
@@ -1662,20 +1656,9 @@ impl<P: ShellPlatform> Shell<P> {
         if self.foreground_fullscreen() {
             return;
         }
-        let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
-            // Copy-first platforms (Linux) explain the empty Clipboard
-            // instead of silently doing nothing; Windows degrades silently.
-            if let Some(notice) = self.platform.no_selected_text_notice() {
-                self.handle(ShellEvent::Notice(notice));
-            }
             return;
         };
-        // A changed sequence means the simulated copy and its restore wrote
-        // to the Clipboard: never let either write enter the lists.
-        if self.platform.clipboard_sequence() != sequence_before {
-            self.suppress_own_clipboard_write();
-        }
         let target = self.platform.selection_target(point);
         self.pending = Some(PendingSelection {
             text: selection.text,
@@ -1711,13 +1694,9 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
         let point = self.platform.cursor();
-        let sequence_before = self.platform.clipboard_sequence();
         let Some(selection) = selection::read_selection(&mut self.platform, point) else {
             return;
         };
-        if self.platform.clipboard_sequence() != sequence_before {
-            self.suppress_own_clipboard_write();
-        }
         if selection.text != copied {
             return;
         }
@@ -2119,7 +2098,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_result();
         if self.platform.insert_into(target, &answer) {
             // Long replacements paste through the Clipboard; suppress our
-            // own writes like the simulated-copy cycle above.
+            // own writes like the re-copies above.
             self.suppress_own_clipboard_write();
             self.result = None;
             self.pending = None;

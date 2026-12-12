@@ -2,12 +2,12 @@
 //!
 //! The mouse hook callback does only atomic stores, never reads text and never
 //! logs. Text is only read when the Popup is about to open, in this order:
-//! UI Automation TextPattern, classic Edit/RichEdit messages, and finally a
-//! simulated Ctrl+C whose prior Clipboard text or image is put back.
+//! UI Automation TextPattern, then classic Edit/RichEdit messages. No copy
+//! is ever simulated.
 
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use arboard::{Clipboard, ImageData};
 use windows::Win32::Foundation::POINT as WPOINT;
@@ -24,9 +24,7 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationTextRange, UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
-use windows_sys::Win32::System::DataExchange::{
-    GetClipboardSequenceNumber, IsClipboardFormatAvailable,
-};
+use windows_sys::Win32::System::DataExchange::IsClipboardFormatAvailable;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
 use windows_sys::Win32::System::SystemInformation::GetTickCount64;
@@ -35,8 +33,7 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::Controls::EM_GETSEL;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, GetDoubleClickTime, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
-    KEYEVENTF_KEYUP, VK_C, VK_CONTROL, VK_ESCAPE,
+    GetAsyncKeyState, GetDoubleClickTime, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -236,55 +233,6 @@ impl SelectionProbe for WindowsSelection {
         clipboard_payload()
     }
 
-    fn simulate_copy(&mut self) -> Option<String> {
-        let before = unsafe { GetClipboardSequenceNumber() };
-        if !send_ctrl_c() {
-            return None;
-        }
-        let deadline = Instant::now() + Duration::from_millis(400);
-        loop {
-            if unsafe { GetClipboardSequenceNumber() } != before {
-                break;
-            }
-            if Instant::now() >= deadline {
-                return None;
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        // Let the source app finish writing before the text is read.
-        std::thread::sleep(Duration::from_millis(10));
-        Clipboard::new()
-            .and_then(|mut clipboard| clipboard.get_text())
-            .ok()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        match prior {
-            ClipboardPayload::Text(text) => {
-                if let Ok(mut clipboard) = Clipboard::new() {
-                    let _ = clipboard.set_text(text.clone());
-                }
-            }
-            ClipboardPayload::Image {
-                width,
-                height,
-                bytes,
-            } => {
-                if let Ok(mut clipboard) = Clipboard::new() {
-                    let image = ImageData {
-                        width: *width,
-                        height: *height,
-                        bytes: bytes.as_slice().into(),
-                    };
-                    let _ = clipboard.set_image(image);
-                }
-            }
-            // Files and Other never reach a simulated copy (the pipeline
-            // guards them); an empty prior Clipboard is left as the copy.
-            ClipboardPayload::Empty | ClipboardPayload::Files | ClipboardPayload::Other => {}
-        }
-    }
-
     fn selection_target(&self, _point: Point) -> Option<Target> {
         let foreground = unsafe { GetForegroundWindow() };
         if foreground.is_null() {
@@ -335,7 +283,7 @@ impl SelectionProbe for WindowsSelection {
             let pasted = crate::desktop::send_paste();
             // Give the target a moment to read the paste before restoring.
             std::thread::sleep(Duration::from_millis(50));
-            self.restore_clipboard(&prior);
+            restore_clipboard(&prior);
             pasted
         } else {
             crate::desktop::send_unicode(text)
@@ -652,6 +600,31 @@ fn selection_end(rects: &[f64]) -> Option<Point> {
     })
 }
 
+fn restore_clipboard(prior: &ClipboardPayload) {
+    match prior {
+        ClipboardPayload::Text(text) => {
+            if let Ok(mut clipboard) = Clipboard::new() {
+                let _ = clipboard.set_text(text.clone());
+            }
+        }
+        ClipboardPayload::Image {
+            width,
+            height,
+            bytes,
+        } => {
+            if let Ok(mut clipboard) = Clipboard::new() {
+                let image = ImageData {
+                    width: *width,
+                    height: *height,
+                    bytes: bytes.as_slice().into(),
+                };
+                let _ = clipboard.set_image(image);
+            }
+        }
+        ClipboardPayload::Empty | ClipboardPayload::Files | ClipboardPayload::Other => {}
+    }
+}
+
 fn clipboard_payload() -> ClipboardPayload {
     unsafe {
         if IsClipboardFormatAvailable(CF_HDROP as u32) != 0 {
@@ -679,38 +652,6 @@ fn clipboard_payload() -> ClipboardPayload {
         }
     }
     ClipboardPayload::Empty
-}
-
-fn send_ctrl_c() -> bool {
-    let inputs = [
-        key_input(VK_CONTROL, false),
-        key_input(VK_C, false),
-        key_input(VK_C, true),
-        key_input(VK_CONTROL, true),
-    ];
-    let sent = unsafe {
-        SendInput(
-            inputs.len() as u32,
-            inputs.as_ptr(),
-            std::mem::size_of::<INPUT>() as i32,
-        )
-    };
-    sent == inputs.len() as u32
-}
-
-fn key_input(virtual_key: u16, up: bool) -> INPUT {
-    let mut input: INPUT = unsafe { std::mem::zeroed() };
-    input.r#type = INPUT_KEYBOARD;
-    input.Anonymous = INPUT_0 {
-        ki: KEYBDINPUT {
-            wVk: virtual_key,
-            wScan: 0,
-            dwFlags: if up { KEYEVENTF_KEYUP } else { 0 },
-            time: 0,
-            dwExtraInfo: 0,
-        },
-    };
-    input
 }
 
 fn control_at(point: Point) -> Option<HWND> {
