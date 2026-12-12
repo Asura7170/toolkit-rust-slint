@@ -84,10 +84,10 @@ use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 #[cfg(windows)]
+use crate::selection::CurrentSelection;
+#[cfg(windows)]
 use crate::selection::Target;
-use crate::selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, UiaRead,
-};
+use crate::selection::{ClipboardPayload, Point, ScreenRect, SelectionProbe, Surface, UiaRead};
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 #[cfg(windows)]
 use crate::win_double_chord::SequenceHook;
