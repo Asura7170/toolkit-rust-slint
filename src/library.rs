@@ -464,16 +464,29 @@ pub struct LibraryProvider(pub Rc<RefCell<Library>>);
 
 impl ResultProvider for LibraryProvider {
     fn leading(&self, query: &str) -> Option<Row> {
-        self.0.borrow().ranked_rows(query).into_iter().next()
+        // Only an exact or prefix match leads, displacing Ask AI; a
+        // substring match still lists below it.
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return None;
+        }
+        self.0
+            .borrow()
+            .ranked_rows(&query)
+            .into_iter()
+            .next()
+            .filter(|row| row.title.to_lowercase().starts_with(&query))
     }
 
     fn matches(&self, query: &str) -> Vec<Row> {
-        self.0
-            .borrow()
-            .ranked_rows(query)
-            .into_iter()
-            .skip(1)
-            .collect()
+        let rows = self.0.borrow().ranked_rows(query);
+        // The leading row is consumed by leading(); without one (a
+        // substring-only query) every ranked row stays below Ask AI.
+        if self.leading(query).is_some() {
+            rows.into_iter().skip(1).collect()
+        } else {
+            rows
+        }
     }
 
     fn idle(&self) -> Vec<Row> {
@@ -757,6 +770,28 @@ mod tests {
             "Visual Studio Code"
         );
         assert!(provider.matches("visual").is_empty());
+    }
+
+    #[test]
+    fn a_substring_only_match_does_not_lead_so_ask_ai_stays_first() {
+        let mut library = Library::new(Favorites::default());
+        library.set_programs(vec![Program {
+            name: "Visual Studio Code".to_string(),
+            target: LaunchTarget::Path(PathBuf::from("/code.exe")),
+            icon: None,
+        }]);
+        let provider = super::LibraryProvider(std::rc::Rc::new(std::cell::RefCell::new(library)));
+
+        assert_eq!(
+            provider.leading("studio"),
+            None,
+            "a substring match is not the start of the name, so Ask AI leads"
+        );
+        let matches = provider.matches("studio");
+        assert_eq!(matches.len(), 1, "the substring row still lists after Ask AI");
+        assert_eq!(matches[0].title, "Visual Studio Code");
+        assert!(provider.leading("visual").is_some(), "a prefix still leads");
+        assert!(provider.leading("visual studio code").is_some(), "an exact name still leads");
     }
 
     #[test]
