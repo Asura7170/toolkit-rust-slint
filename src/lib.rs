@@ -343,8 +343,22 @@ pub struct Shell<P: ShellPlatform> {
     ocr: Arc<dyn OcrEngine>,
     models: Models,
     pending_capture: Option<Capture>,
-    pending_capture_ocr: Option<Receiver<Result<String, String>>>,
+    pending_capture_ocr: Option<PendingCaptureOcr>,
+    capture_text: Option<(Capture, String)>,
     pending_download: Option<(OcrModel, Receiver<Result<(), String>>)>,
+}
+
+struct PendingCaptureOcr {
+    capture: Capture,
+    mode: CaptureOcrMode,
+    receiver: Receiver<Result<String, String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureOcrMode {
+    Ocr,
+    Translate,
+    Listen,
 }
 
 /// The Popup captions a finished Capture shows, in action order.
@@ -466,6 +480,7 @@ impl<P: ShellPlatform> Shell<P> {
             models: Models::default(),
             pending_capture: None,
             pending_capture_ocr: None,
+            capture_text: None,
             pending_download: None,
         }
     }
@@ -531,6 +546,13 @@ impl<P: ShellPlatform> Shell<P> {
             }
             ShellEvent::CaptureDelimited { capture, at } => {
                 self.pending = None;
+                if self
+                    .capture_text
+                    .as_ref()
+                    .is_some_and(|(cached, _)| cached != &capture)
+                {
+                    self.capture_text = None;
+                }
                 self.pending_capture = Some(capture);
                 let translate_icon = self
                     .actions
@@ -561,7 +583,7 @@ impl<P: ShellPlatform> Shell<P> {
                         name: CAPTURE_ACTIONS[3].to_string(),
                         kind: PopupKind::Listen,
                         icon: ActionIcon::Builtin("listen".to_string()),
-                        enabled: false,
+                        enabled: true,
                     },
                 ];
                 self.platform.show_popup(&entries, false, at);
@@ -1063,10 +1085,10 @@ impl<P: ShellPlatform> Shell<P> {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
-        if let Some(receiver) = self.pending_capture_ocr.take() {
-            match receiver.try_recv() {
-                Ok(result) => self.handle(ShellEvent::CaptureAnswered(result)),
-                Err(TryRecvError::Empty) => self.pending_capture_ocr = Some(receiver),
+        if let Some(pending) = self.pending_capture_ocr.take() {
+            match pending.receiver.try_recv() {
+                Ok(result) => self.capture_ocr_finished(pending, result),
+                Err(TryRecvError::Empty) => self.pending_capture_ocr = Some(pending),
                 Err(TryRecvError::Disconnected) => {}
             }
         }
@@ -1464,8 +1486,8 @@ impl<P: ShellPlatform> Shell<P> {
         };
         self.platform.hide_popup();
         match index {
-            0 => self.start_capture_ocr(capture, false),
-            1 => self.start_capture_ocr(capture, true),
+            0 => self.start_capture_ocr(capture, CaptureOcrMode::Ocr),
+            1 => self.start_capture_ocr(capture, CaptureOcrMode::Translate),
             2 if !self.platform.copy_image(&capture) => {
                 let answer = "The Capture could not be copied.".to_string();
                 self.result = Some(ActionResult {
@@ -1476,13 +1498,29 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.show_result(&answer, false);
             }
             2 => {}
+            3 => self.start_capture_listen(capture),
             _ => {}
         }
     }
 
+    /// Speaks the Capture's OCR text, reusing the text when OCR already ran.
+    fn start_capture_listen(&mut self, capture: Capture) {
+        let cached = self
+            .capture_text
+            .as_ref()
+            .filter(|(cached, _)| cached == &capture)
+            .map(|(_, text)| text.clone());
+        if let Some(text) = cached {
+            self.listen_to_selection(text);
+            return;
+        }
+        self.start_capture_ocr(capture, CaptureOcrMode::Listen);
+    }
+
     /// OCR runs on a background thread; Translate then sends the OCR text
     /// through the configured LLM, exactly like a text selection Action.
-    fn start_capture_ocr(&mut self, capture: Capture, translate: bool) {
+    fn start_capture_ocr(&mut self, capture: Capture, mode: CaptureOcrMode) {
+        let translate = mode == CaptureOcrMode::Translate;
         let translate_action = if translate {
             if let Some(issue) = self.setup_issue() {
                 self.result = Some(ActionResult {
@@ -1512,15 +1550,18 @@ impl<P: ShellPlatform> Shell<P> {
         let config = self.settings.llm.clone();
         let key = self.api_key.clone().unwrap_or_default();
         self.platform.set_result_status("");
-        self.platform.show_result(
-            if translate {
-                "Reading the Capture, then translating..."
-            } else {
-                "Reading the Capture..."
-            },
-            false,
-        );
+        if mode != CaptureOcrMode::Listen {
+            self.platform.show_result(
+                if translate {
+                    "Reading the Capture, then translating..."
+                } else {
+                    "Reading the Capture..."
+                },
+                false,
+            );
+        }
 
+        let job_capture = capture.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let text = match ocr.recognize(&capture, model) {
@@ -1538,7 +1579,35 @@ impl<P: ShellPlatform> Shell<P> {
             };
             let _ = sender.send(answer);
         });
-        self.pending_capture_ocr = Some(receiver);
+        self.pending_capture_ocr = Some(PendingCaptureOcr {
+            capture: job_capture,
+            mode,
+            receiver,
+        });
+    }
+
+    /// Completes the background OCR: the result window for OCR and Translate,
+    /// speech for Listen, and the existing notice path when either fails.
+    fn capture_ocr_finished(&mut self, pending: PendingCaptureOcr, result: Result<String, String>) {
+        let PendingCaptureOcr { capture, mode, .. } = pending;
+        match result {
+            Ok(text) => {
+                let trimmed = text.trim().to_string();
+                if trimmed.is_empty() {
+                    self.show_capture_answer(Ok(text));
+                    return;
+                }
+                if mode != CaptureOcrMode::Translate {
+                    self.capture_text = Some((capture, trimmed.clone()));
+                }
+                if mode == CaptureOcrMode::Listen {
+                    self.listen_to_selection(trimmed);
+                } else {
+                    self.show_capture_answer(Ok(trimmed));
+                }
+            }
+            Err(message) => self.show_capture_answer(Err(message)),
+        }
     }
 
     fn show_capture_answer(&mut self, result: Result<String, String>) {
