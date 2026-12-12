@@ -4,10 +4,10 @@
 
 **Blocked by:** 06: Selection Popup with Actions on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Delimiting an area over Spanish/English screen text shows the Popup; OCR returns readable text including á/ñ/ü
-- [ ] Translate on a Capture OCRs first, then translates via the configured LLM
-- [ ] Copy image pastes the delimited area into another app as an image
-- [ ] Settings downloads tiny and medium, verifies SHA-256, and switching models changes results without reinstall
-- [ ] Partial or wrong-region captures are not possible: the delimited rectangle is exactly what gets OCR'd
+- [x] Delimiting an area over Spanish/English screen text shows the Popup; OCR returns readable text including á/ñ/ü
+- [x] Translate on a Capture OCRs first, then translates via the configured LLM
+- [x] Copy image pastes the delimited area into another app as an image
+- [x] Settings downloads tiny and medium, verifies SHA-256, and switching models changes results without reinstall
+- [x] Partial or wrong-region captures are not possible: the delimited rectangle is exactly what gets OCR'd

@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::hotkeys::{Chord, Hotkeys};
 use crate::llm::LlmConfig;
+use crate::ocr::OcrModel;
 use crate::speech::{ProviderKind, SpeechSettings};
 
 /// The Bar mode keywords. Each is matched exactly as the first token followed
@@ -98,6 +99,7 @@ pub struct Settings {
     pub sequences: Sequences,
     pub llm: LlmConfig,
     pub speech: SpeechSettings,
+    pub ocr_model: OcrModel,
 }
 
 impl Settings {
@@ -135,9 +137,21 @@ impl Settings {
                     settings.speech.online_voice = value.to_string();
                     continue;
                 }
+                "capture_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.capture = chord;
+                    }
+                    continue;
+                }
                 "loupe_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.loupe = chord;
+                    }
+                    continue;
+                }
+                "ocr_model" => {
+                    if let Some(model) = OcrModel::parse(value) {
+                        settings.ocr_model = model;
                     }
                     continue;
                 }
@@ -177,7 +191,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -186,6 +200,7 @@ impl Settings {
             keywords.capture,
             self.hotkeys.selection_mode.to_text(),
             self.hotkeys.selected_text.to_text(),
+            self.hotkeys.capture.to_text(),
             self.hotkeys.loupe.to_text(),
             self.sequences.enabled,
             self.sequences.window_ms,
@@ -194,6 +209,7 @@ impl Settings {
             self.speech.provider.key(),
             self.speech.sapi_voice,
             self.speech.online_voice,
+            self.ocr_model.as_str(),
         )
     }
 
@@ -318,6 +334,7 @@ mod tests {
             hotkeys: crate::hotkeys::Hotkeys {
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
+                capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
             },
             ..Settings::default()
@@ -329,6 +346,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("selected_text_hotkey=Alt+Win+1"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Shift+8"), "{text}");
         assert_eq!(Settings::from_text(&text), settings);
     }
 
@@ -339,6 +357,7 @@ mod tests {
 
         assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
         assert!(text.contains("selected_text_hotkey=Ctrl+Alt+W"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Alt+X"), "{text}");
         assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
         assert_eq!(
             Settings::from_text("emoji=e\n").hotkeys,
@@ -349,7 +368,7 @@ mod tests {
     #[test]
     fn an_unparseable_hotkey_line_falls_back_to_its_default() {
         let settings = Settings::from_text(
-            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\n",
+            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\ncapture_hotkey=\n",
         );
 
         assert_eq!(
@@ -365,6 +384,7 @@ mod tests {
             hotkeys: crate::hotkeys::Hotkeys {
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Ctrl+Alt+W").expect("chord"),
+                capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
             },
             ..Settings::default()
@@ -460,6 +480,19 @@ mod tests {
         assert_eq!(
             settings.speech.provider,
             crate::speech::SpeechSettings::default().provider
+        );
+    }
+
+    #[test]
+    fn the_ocr_model_round_trips_and_an_unknown_name_keeps_small() {
+        let settings = Settings {
+            ocr_model: crate::ocr::OcrModel::Medium,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+        assert_eq!(
+            Settings::from_text("ocr_model=huge\n").ocr_model,
+            crate::ocr::OcrModel::Small
         );
     }
 

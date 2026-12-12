@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
 use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
+use toolkit::ocr::{Models, OarOcrEngine};
 use toolkit::settings::Settings;
 use toolkit::{LlmServices, Shell, ShellEvent, ShellPlatform};
 
@@ -14,21 +15,26 @@ fn main() -> Result<(), slint::PlatformError> {
     let settings_path = Settings::default_path();
     let first_run = !settings_path.exists();
     let settings = Settings::load(&settings_path);
+    let models = Models::detect(settings.ocr_model, toolkit::ocr::cache_has);
     let credentials = WindowsCredentials::new();
     let api_key = credentials.get().unwrap_or_else(|error| {
         eprintln!("could not read the API key: {error}");
         None
     });
-    let shell = Rc::new(RefCell::new(Shell::with_llm(
-        desktop,
-        settings,
-        Some(settings_path),
-        LlmServices {
-            client: Arc::new(UreqChatClient::new(Duration::from_secs(15))),
-            credentials: Box::new(credentials),
-            api_key,
-        },
-    )));
+    let shell = Rc::new(RefCell::new(
+        Shell::with_llm(
+            desktop,
+            settings,
+            Some(settings_path),
+            LlmServices {
+                client: Arc::new(UreqChatClient::new(Duration::from_secs(15))),
+                credentials: Box::new(credentials),
+                api_key,
+            },
+        )
+        .with_ocr_engine(Arc::new(OarOcrEngine::new()))
+        .with_models(models),
+    ));
     shell.borrow().platform().wire(Rc::downgrade(&shell));
     if first_run {
         // Settings carries the warning the keyboard hook must show once.
@@ -54,18 +60,12 @@ fn main() -> Result<(), slint::PlatformError> {
                     }
                 }
             }
+            shell.tick(Instant::now());
+            shell.poll();
             ticks += 1;
             if ticks >= 40 {
                 ticks = 0;
-                if let Some(shell) = weak.upgrade() {
-                    shell.borrow_mut().handle(ShellEvent::Tick);
-                }
-            }
-            if let Some(shell) = weak.upgrade() {
-                shell.borrow_mut().poll();
-            }
-            if let Some(shell) = weak.upgrade() {
-                shell.borrow_mut().tick(Instant::now());
+                shell.handle(ShellEvent::Tick);
             }
         },
     );
