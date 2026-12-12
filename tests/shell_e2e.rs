@@ -91,6 +91,10 @@ struct FakePlatform {
     clipboard_seq: u32,
     loopback_clipboard: bool,
     monitoring: bool,
+    no_text_notice: Option<String>,
+    autostart_calls: Vec<bool>,
+    autostart_error: Option<String>,
+    autostart: Option<bool>,
 }
 
 impl FakePlatform {
@@ -174,6 +178,10 @@ impl FakePlatform {
             clipboard_seq: 0,
             loopback_clipboard: false,
             monitoring: true,
+            no_text_notice: None,
+            autostart_calls: Vec::new(),
+            autostart_error: None,
+            autostart: None,
         }
     }
 
@@ -361,6 +369,23 @@ impl ShellPlatform for FakePlatform {
 
     fn clipboard_monitoring(&self) -> bool {
         self.monitoring
+    }
+
+    fn no_selected_text_notice(&self) -> Option<String> {
+        self.no_text_notice.clone()
+    }
+
+    fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
+        self.autostart_calls.push(enabled);
+        if let Some(error) = &self.autostart_error {
+            return Err(error.clone());
+        }
+        self.autostart = Some(enabled);
+        Ok(())
+    }
+
+    fn autostart_state(&self) -> Option<bool> {
+        self.autostart
     }
 
     fn show_bar(&mut self) {
@@ -1634,6 +1659,64 @@ fn escape_dismisses_the_popup() {
 }
 
 #[test]
+fn copy_first_platform_shows_a_notice_instead_of_a_phantom_popup() {
+    let mut platform = FakePlatform::new();
+    platform.no_text_notice =
+        Some("Copy some text first, then press the hotkey again.".to_string());
+    platform.clipboard = ClipboardPayload::Empty;
+    let mut shell = Shell::with_settings(platform, Settings::default(), None);
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup without copied text"
+    );
+    assert!(shell.platform().result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Copy some text first, then press the hotkey again.")
+    );
+}
+
+#[test]
+fn the_autostart_toggle_applies_and_persists_and_failures_notice() {
+    let path = temp_settings_path("autostart");
+    fs_remove(&path);
+    let mut shell =
+        Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path.clone()));
+
+    shell.handle(ShellEvent::AutostartChanged(false));
+    assert_eq!(shell.platform().autostart_calls, [false]);
+    assert!(!Settings::load(&path).autostart_enabled);
+
+    shell.handle(ShellEvent::AutostartChanged(true));
+    assert_eq!(shell.platform().autostart_calls, [false, true]);
+    assert!(Settings::load(&path).autostart_enabled);
+    fs_remove(&path);
+}
+
+#[test]
+fn a_failed_autostart_toggle_notices_and_keeps_the_setting() {
+    let mut platform = FakePlatform::new();
+    platform.autostart_error = Some("autostart folder: denied".to_string());
+    let mut shell = Shell::with_settings(platform, Settings::default(), None);
+
+    shell.handle(ShellEvent::AutostartChanged(false));
+
+    assert!(shell.platform().result_visible, "the failure is a notice");
+    assert!(
+        shell
+            .platform()
+            .result_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("denied"),
+        "the notice carries the failure"
+    );
+}
+
+#[test]
 fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     let path = temp_settings_path("hotkeys");
     fs_remove(&path);
@@ -1645,6 +1728,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         selected_text: "Alt+Win+1".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
         loupe: "Ctrl+Shift+F7".to_string(),
+        double_press: "Ctrl+Alt+F9".to_string(),
     });
 
     let expected = Hotkeys {
@@ -1652,6 +1736,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         selected_text: Chord::parse("Alt+Win+1").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
         loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
+        double_press: Chord::parse("Ctrl+Alt+F9").expect("chord"),
     };
     assert_eq!(shell.platform().hotkeys.as_ref(), Some(&expected));
     assert_eq!(Settings::load(&path).hotkeys, expected);
@@ -1661,6 +1746,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         selected_text: "Ctrl+Alt+W".to_string(),
         capture: "Ctrl+Alt+X".to_string(),
         loupe: "Ctrl+Alt+L".to_string(),
+        double_press: "Ctrl+Alt+C".to_string(),
     });
     assert_eq!(
         shell.platform().hotkeys.as_ref(),
