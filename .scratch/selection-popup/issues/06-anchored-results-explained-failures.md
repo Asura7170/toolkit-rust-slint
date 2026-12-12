@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Results from both paths open anchored at the Popup position, clamped on-screen
-- [ ] Unconfigured, unreachable-endpoint and unavailable-voice failures each show an explained notice
-- [ ] Listen still speaks with no window; superseding an in-flight action still closes its waiting result
-- [ ] Covered by fake-platform tests for anchoring and each failure surface
+- [x] Results from both paths open anchored at the Popup position, clamped on-screen
+- [x] Unconfigured, unreachable-endpoint and unavailable-voice failures each show an explained notice
+- [x] Listen still speaks with no window; superseding an in-flight action still closes its waiting result
+- [x] Covered by fake-platform tests for anchoring and each failure surface
