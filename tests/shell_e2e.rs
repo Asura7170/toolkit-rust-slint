@@ -2054,8 +2054,8 @@ fn a_keyboard_selection_raises_the_popup_after_it_settles() {
     platform.current = Some(auto_selection("keyboard words", Point { x: 320, y: 260 }));
     let mut shell = Shell::new(platform);
 
-    // The selection settles for about 200 ms (8 polls of 25 ms) first.
-    for _ in 0..7 {
+    // The selection settles within the 150 ms budget: 5 polls of 25 ms.
+    for _ in 0..4 {
         shell.poll();
         assert!(!shell.platform().popup_visible, "not before the settle");
     }
@@ -2080,7 +2080,7 @@ fn a_changing_keyboard_selection_restarts_the_settle() {
     assert!(!shell.platform().popup_visible);
 
     shell.platform_mut().current = Some(auto_selection("first draft", Point { x: 340, y: 260 }));
-    for _ in 0..7 {
+    for _ in 0..4 {
         shell.poll();
         assert!(!shell.platform().popup_visible, "still settling");
     }

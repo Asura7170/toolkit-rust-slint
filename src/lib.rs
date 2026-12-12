@@ -365,8 +365,9 @@ pub enum ShellEvent {
 }
 
 /// Polls at which a keyboard selection must stay unchanged before the
-/// Popup opens: the poll runs every 25 ms, so 8 polls settle for ~200 ms.
-const AUTO_SETTLE_POLLS: u32 = 8;
+/// Popup opens: the poll runs every 25 ms, so 5 polls settle for ~125 ms,
+/// inside the 150 ms budget from the selection settling to the Popup.
+const AUTO_SETTLE_POLLS: u32 = 5;
 
 /// A keyboard selection seen unchanged across consecutive polls.
 struct AutoCandidate {
