@@ -21,3 +21,35 @@ jobs:
         run: cargo build --release --target x86_64-unknown-linux-gnu
       - name: Show the binary's library dependencies
         run: ldd target/x86_64-unknown-linux-gnu/release/toolkit
+      # The AppImage step below keeps the ldd output above meaningful: it is
+      # the empirical answer to whether ort needs libc++ (or links ONNX
+      # Runtime dynamically). This has not run yet on a GitHub runner; the
+      # workflow was only YAML-validated locally (ticket 15).
+      - name: Assemble the AppImage AppDir
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/lib AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/32x32/apps AppDir/usr/share/doc/toolkit
+          cp target/x86_64-unknown-linux-gnu/release/toolkit AppDir/usr/bin/toolkit
+          cp packaging/toolkit.desktop AppDir/usr/share/applications/toolkit.desktop
+          cp ui/icons/toolkit.png AppDir/usr/share/icons/hicolor/32x32/apps/toolkit.png
+          cp LICENSE AppDir/usr/share/doc/toolkit/LICENSE
+          # If ort linked a shared ONNX Runtime, bundle it where the loader
+          # finds it; a no-op for a static ort build.
+          find target/x86_64-unknown-linux-gnu/release -maxdepth 1 -name 'libonnxruntime.so*' -exec cp {} AppDir/usr/lib/ \; 2>/dev/null || true
+      - name: Build the AppImage with linuxdeploy
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: |
+          curl -L -o linuxdeploy-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          curl -L -o linuxdeploy-plugin-appimage-x86_64.AppImage https://github.com/linuxdeploy/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage linuxdeploy-plugin-appimage-x86_64.AppImage
+          # linuxdeploy bundles the libraries ldd reports for the exe
+          # (the AGENTS.md strategy), skipping the platform baseline
+          # (glibc, libm, libdl, libpthread, libstdc++, libgcc_s) by
+          # design; the ubuntu-22.04 runner keeps glibc at 2.35.
+          ./linuxdeploy-x86_64.AppImage --appdir AppDir --executable AppDir/usr/bin/toolkit --desktop-file AppDir/usr/share/applications/toolkit.desktop --icon-file ui/icons/toolkit.png --output appimage
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v4
+        with:
+          name: toolkit-linux-appimage
+          path: "*.AppImage"
+          if-no-files-found: error
