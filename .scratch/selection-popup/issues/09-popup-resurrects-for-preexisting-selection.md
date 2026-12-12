@@ -9,6 +9,6 @@ Reproduction (2026-12-12): select text in Edge, run Translate, close the Action 
 **Status:** ready-for-agent
 
 - [ ] Closing an Action result does not re-raise the Popup for the same selection (sampled for 2 s, stays hidden)
-- [ ] Returning focus to a window with an old selection, and exiting fullscreen, do not raise the Popup without a new selection completing
-- [ ] A genuinely new selection after dismissal still raises and re-anchors the Popup, and the existing appearance tests keep passing
-- [ ] Regression coverage at the Shell seam: a selection that was shown, then forgotten while an own window had focus, is not raised again until it changes
+- [x] Returning focus to a window with an old selection, and exiting fullscreen, do not raise the Popup without a new selection completing
+- [x] A genuinely new selection after dismissal still raises and re-anchors the Popup, and the existing appearance tests keep passing
+- [x] Regression coverage at the Shell seam: a selection that was shown, then forgotten while an own window had focus, is not raised again until it changes

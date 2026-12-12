@@ -414,7 +414,10 @@ pub struct Shell<P: ShellPlatform> {
     pending: Option<PendingSelection>,
     auto_candidate: Option<AutoCandidate>,
     /// The selection the automatic Popup currently belongs to; a settled
-    /// keyboard candidate equal to it never re-raises the Popup.
+    /// keyboard candidate equal to it never re-raises the Popup. This
+    /// served signature survives unreadable, own-window, and password
+    /// readings (and with them Action results and fullscreen) until
+    /// the selection text or its end actually changes.
     auto_shown: Option<(String, Option<Point>)>,
     /// True while the shown Popup is the automatic, never-focused one:
     /// only then does an outside press dismiss it by polling.
@@ -1558,12 +1561,12 @@ impl<P: ShellPlatform> Shell<P> {
     /// Popup in place; it is never hidden first.
     fn raise_auto_popup(&mut self, current: CurrentSelection, fallback: Point) {
         if current.password || current.own_window {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         }
         let text = current.text.trim().to_string();
         if text.is_empty() {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         }
         let point = current.end.unwrap_or(fallback);
@@ -1593,16 +1596,16 @@ impl<P: ShellPlatform> Shell<P> {
     /// never re-raises it.
     fn poll_keyboard_selection(&mut self) {
         let Some(current) = self.platform.current_selection() else {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         };
         if current.password || current.own_window {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         }
         let text = current.text.trim().to_string();
         if text.is_empty() {
-            self.clear_auto_selection();
+            self.clear_auto_candidate();
             return;
         }
         let shown = self
@@ -1636,9 +1639,13 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
-    fn clear_auto_selection(&mut self) {
+    /// Drops settle progress only. The served signature (auto_shown)
+    /// deliberately survives: an own-window, password, empty, or
+    /// unreadable reading is usually just focus passing through a
+    /// result window or fullscreen, after which the same selection
+    /// must not be raised again as if it were new.
+    fn clear_auto_candidate(&mut self) {
         self.auto_candidate = None;
-        self.auto_shown = None;
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in

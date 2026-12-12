@@ -2494,6 +2494,100 @@ fn escape_by_polling_dismisses_the_automatic_popup() {
 }
 
 #[test]
+fn closing_the_action_result_does_not_resurrect_the_popup_for_the_same_selection() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::PopupAction(1));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short summary.")
+    });
+    assert!(!shell.platform().popup_visible);
+
+    // While the result window has focus its own text is what reads back.
+    shell.platform_mut().current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("selected words", Point { x: 320, y: 260 })
+    });
+    for _ in 0..10 {
+        shell.poll();
+    }
+
+    shell.handle(ShellEvent::ResultClosed);
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..10 {
+        shell.poll();
+        assert!(
+            !shell.platform().popup_visible,
+            "the same selection does not raise the Popup again"
+        );
+    }
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
+fn leaving_fullscreen_does_not_resurrect_a_selection_already_served() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "dismissed before fullscreen");
+    shell.platform_mut().escape = false;
+
+    // Unreadable, then own-window readings while the selection is served.
+    shell.platform_mut().current = None;
+    for _ in 0..3 {
+        shell.poll();
+    }
+    shell.platform_mut().current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("selected words", Point { x: 320, y: 260 })
+    });
+    for _ in 0..3 {
+        shell.poll();
+    }
+
+    shell.platform_mut().fullscreen = true;
+    for _ in 0..3 {
+        shell.poll();
+    }
+    shell.platform_mut().fullscreen = false;
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..10 {
+        shell.poll();
+        assert!(
+            !shell.platform().popup_visible,
+            "exit from fullscreen does not resurrect the same selection"
+        );
+    }
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
 fn clicking_outside_the_automatic_popup_dismisses_it() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
