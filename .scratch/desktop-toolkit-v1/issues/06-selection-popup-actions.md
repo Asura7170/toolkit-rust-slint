@@ -4,10 +4,10 @@
 
 **Blocked by:** 04: LLM Settings and Ask AI from the Bar.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
-- [ ] Dragging over selectable text in a browser/office app shows the Popup only after mouse release, never mid-drag
-- [ ] Summarize and Translate return the fake LLM's text in the result window; Copy copies it
-- [ ] Replace is offered only when the foreground app still holds the same selection, and applying it replaces that selection
-- [ ] Password fields and terminals never yield text to the Popup (password: nothing; terminal: no simulated copy)
-- [ ] The already-selected hotkey opens the Popup for text selected before the toolkit was involved
+- [x] Dragging over selectable text in a browser/office app shows the Popup only after mouse release, never mid-drag
+- [x] Summarize and Translate return the fake LLM's text in the result window; Copy copies it
+- [x] Replace is offered only when the foreground app still holds the same selection, and applying it replaces that selection
+- [x] Password fields and terminals never yield text to the Popup (password: nothing; terminal: no simulated copy)
+- [x] The already-selected hotkey opens the Popup for text selected before the toolkit was involved

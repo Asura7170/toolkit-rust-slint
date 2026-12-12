@@ -1,15 +1,20 @@
 slint::include_modules!();
 
+pub mod actions;
 pub mod calculator;
 pub mod colors;
 pub mod desktop;
 pub mod emoji;
+pub mod hotkeys;
 pub mod library;
 pub mod llm;
 pub mod programs;
 pub mod routing;
+pub mod selection;
 pub mod settings;
 pub mod timer;
+#[cfg(windows)]
+pub mod win_selection;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -21,7 +26,10 @@ use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::Arc;
 
+use actions::Action;
+use hotkeys::{Chord, Hotkeys};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
+use selection::{Point, SelectionProbe, Target};
 use settings::Keywords;
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
@@ -59,8 +67,24 @@ impl Default for LlmServices {
 }
 
 /// The platform services the resident shell needs; tests replace them with fakes.
-pub trait ShellPlatform {
-    fn register_hotkey(&mut self) -> Result<(), String>;
+pub trait ShellPlatform: SelectionProbe {
+    /// Registers the Bar hotkey and the two Popup hotkeys, replacing any
+    /// previous registration. Returns the first failure for the log.
+    fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String>;
+    /// The shell event a registered hotkey id stands for, if any.
+    fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent>;
+    /// Installs or removes the mouse hook that tracks a drag in Selection mode.
+    fn set_selection_mode(&mut self, active: bool);
+    /// Shows the Popup with these Action names near the point.
+    fn show_popup(&mut self, actions: &[String], at: Point);
+    fn hide_popup(&mut self);
+    fn popup_visible(&self) -> bool;
+    /// Shows the result window; Replace is visible only when `can_replace`.
+    fn show_result(&mut self, text: &str, can_replace: bool);
+    fn set_result_status(&mut self, text: &str);
+    fn hide_result(&mut self);
+    fn result_visible(&self) -> bool;
+
     fn show_bar(&mut self);
     fn hide_bar(&mut self);
     fn bar_visible(&self) -> bool;
@@ -96,9 +120,13 @@ pub trait ShellPlatform {
 }
 
 pub enum ShellEvent {
-    /// The Alt+Space hotkey fired.
+    /// The Bar hotkey fired.
     Hotkey,
-    /// Escape was pressed inside the Bar.
+    /// The Selection mode hotkey fired.
+    SelectionModeHotkey,
+    /// The selected-text hotkey fired for text already selected in any app.
+    SelectedTextHotkey,
+    /// Escape was pressed inside the Bar or the Popup.
     Escape,
     /// The Bar lost the foreground.
     FocusLost,
@@ -118,6 +146,11 @@ pub enum ShellEvent {
     FavoriteAdded { name: String, target: String },
     /// A Favorite was removed in Settings.
     FavoriteRemoved(usize),
+    /// The two Popup hotkeys were edited in Settings.
+    HotkeysChanged {
+        selection_mode: String,
+        selected_text: String,
+    },
     /// The LLM endpoint, model and key were saved from Settings.
     LlmSaved {
         endpoint: String,
@@ -130,8 +163,32 @@ pub enum ShellEvent {
     AiAnswered(Result<String, LlmError>),
     /// The background Test request finished.
     LlmTested(Result<String, LlmError>),
+    /// An Action button was pressed in the Popup.
+    PopupAction(usize),
+    /// The Popup was dismissed with Escape or by losing focus.
+    PopupDismissed,
+    /// The background Action request finished.
+    ActionAnswered(Result<String, LlmError>),
+    /// Copy was pressed in the result window.
+    ResultCopy,
+    /// Replace was pressed in the result window.
+    ResultReplace,
+    /// The result window was closed.
+    ResultClosed,
     /// Quit was requested from the tray.
     Quit,
+}
+
+#[derive(Clone)]
+struct PendingSelection {
+    text: String,
+    target: Option<Target>,
+    point: Point,
+}
+
+struct ActionResult {
+    answer: String,
+    selection: Option<PendingSelection>,
 }
 
 /// Resident state machine: the public surface the end-to-end harness drives.
@@ -151,6 +208,12 @@ pub struct Shell<P: ShellPlatform> {
     pending_ask: Option<Receiver<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
     timer: Option<crate::timer::Countdown>,
+    selection_mode: bool,
+    pending: Option<PendingSelection>,
+    inflight: Option<PendingSelection>,
+    actions: Vec<Action>,
+    pending_action: Option<Receiver<Result<String, LlmError>>>,
+    result: Option<ActionResult>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -172,8 +235,8 @@ impl<P: ShellPlatform> Shell<P> {
         settings_path: Option<PathBuf>,
         llm: LlmServices,
     ) -> Self {
-        if let Err(error) = platform.register_hotkey() {
-            eprintln!("the Alt+Space hotkey is unavailable: {error}");
+        if let Err(error) = platform.register_hotkeys(&settings.hotkeys) {
+            eprintln!("the global hotkeys are unavailable: {error}");
         }
         let favorites = settings_path
             .as_deref()
@@ -197,6 +260,12 @@ impl<P: ShellPlatform> Shell<P> {
             pending_ask: None,
             pending_test: None,
             timer: None,
+            selection_mode: false,
+            pending: None,
+            inflight: None,
+            actions: actions::shipped_actions(),
+            pending_action: None,
+            result: None,
         }
     }
 
@@ -218,7 +287,27 @@ impl<P: ShellPlatform> Shell<P> {
                     self.display_current();
                 }
             }
-            ShellEvent::Escape | ShellEvent::FocusLost => {
+            ShellEvent::SelectionModeHotkey => {
+                if self.platform.popup_visible() {
+                    self.dismiss_popup();
+                    return;
+                }
+                self.selection_mode = !self.selection_mode;
+                self.platform.set_selection_mode(self.selection_mode);
+            }
+            ShellEvent::SelectedTextHotkey => {
+                let point = self.platform.cursor();
+                self.open_popup_at(point);
+            }
+            ShellEvent::Escape => {
+                if self.platform.popup_visible() {
+                    self.dismiss_popup();
+                } else if self.platform.bar_visible() {
+                    self.platform.hide_bar();
+                }
+                self.exit_selection_mode();
+            }
+            ShellEvent::FocusLost => {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 }
@@ -279,11 +368,32 @@ impl<P: ShellPlatform> Shell<P> {
                 };
                 self.settings.keywords = keywords;
                 self.router.set_keywords(self.settings.keywords.clone());
-                if let Some(path) = &self.settings_path {
-                    if let Err(error) = self.settings.save(path) {
-                        eprintln!("could not save the settings: {error}");
+                self.save_settings();
+            }
+            ShellEvent::HotkeysChanged {
+                selection_mode,
+                selected_text,
+            } => {
+                let (Some(selection_mode), Some(selected_text)) =
+                    (Chord::parse(&selection_mode), Chord::parse(&selected_text))
+                else {
+                    eprintln!("ignored hotkey chords that are not supported");
+                    return;
+                };
+                let hotkeys = Hotkeys {
+                    selection_mode,
+                    selected_text,
+                };
+                let previous = self.settings.hotkeys.clone();
+                if let Err(error) = self.platform.register_hotkeys(&hotkeys) {
+                    eprintln!("could not register the hotkeys: {error}");
+                    if let Err(restore) = self.platform.register_hotkeys(&previous) {
+                        eprintln!("could not restore the previous hotkeys: {restore}");
                     }
+                    return;
                 }
+                self.settings.hotkeys = hotkeys;
+                self.save_settings();
             }
             ShellEvent::Tick => {
                 self.poll_foreground();
@@ -382,6 +492,20 @@ impl<P: ShellPlatform> Shell<P> {
                 };
                 self.platform.show_llm_status(&status);
             }
+            ShellEvent::PopupAction(index) => self.run_action(index),
+            ShellEvent::PopupDismissed => self.dismiss_popup(),
+            ShellEvent::ActionAnswered(result) => self.show_action_result(result),
+            ShellEvent::ResultCopy => {
+                if let Some(result) = &self.result {
+                    self.platform.copy_text(&result.answer);
+                    self.platform.set_result_status("Copied.");
+                }
+            }
+            ShellEvent::ResultReplace => self.replace_selection(),
+            ShellEvent::ResultClosed => {
+                self.platform.hide_result();
+                self.result = None;
+            }
             ShellEvent::Quit => self.platform.quit(),
         }
     }
@@ -436,7 +560,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.display_results(&self.rows, routed.selected);
     }
 
-    /// Drains background request results; call from the event loop timer.
+    /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
         if let Some(receiver) = self.pending_ask.take() {
             match receiver.try_recv() {
@@ -450,6 +574,160 @@ impl<P: ShellPlatform> Shell<P> {
                 Ok(result) => self.handle(ShellEvent::LlmTested(result)),
                 Err(TryRecvError::Empty) => self.pending_test = Some(receiver),
                 Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(receiver) = self.pending_action.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::ActionAnswered(result)),
+                Err(TryRecvError::Empty) => self.pending_action = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+
+        if self.selection_mode {
+            if let Some(point) = self.platform.take_selection_release() {
+                self.open_popup_at(point);
+            }
+            if self.selection_mode && self.platform.escape_pressed() {
+                self.exit_selection_mode();
+            }
+        }
+    }
+
+    /// Reads the selection at the point with the documented passes and opens
+    /// the Popup when text came back. Selection mode ends after one drag.
+    fn open_popup_at(&mut self, point: Point) {
+        self.exit_selection_mode();
+        let Some(selection) = selection::read_selection(&mut self.platform, point) else {
+            return;
+        };
+        let target = self.platform.selection_target(point);
+        self.pending = Some(PendingSelection {
+            text: selection.text,
+            target,
+            point,
+        });
+        let names: Vec<String> = self
+            .actions
+            .iter()
+            .map(|action| action.name.clone())
+            .collect();
+        self.platform.show_popup(&names, point);
+    }
+
+    fn dismiss_popup(&mut self) {
+        self.platform.hide_popup();
+        self.pending = None;
+        self.exit_selection_mode();
+    }
+
+    fn exit_selection_mode(&mut self) {
+        if self.selection_mode {
+            self.selection_mode = false;
+            self.platform.set_selection_mode(false);
+        }
+    }
+
+    fn run_action(&mut self, index: usize) {
+        let Some(action) = self.actions.get(index).cloned() else {
+            return;
+        };
+        let Some(selection) = self.pending.take() else {
+            return;
+        };
+        self.inflight = Some(selection.clone());
+        self.platform.hide_popup();
+
+        if let Some(issue) = self.setup_issue() {
+            self.inflight = None;
+            self.result = Some(ActionResult {
+                answer: issue.clone(),
+                selection: None,
+            });
+            self.platform.set_result_status("");
+            self.platform.show_result(&issue, false);
+            return;
+        }
+
+        let prompt = action.prompt(&selection.text);
+        let config = self.settings.llm.clone();
+        let key = self.api_key.clone().expect("setup checked a key");
+        let client = Arc::clone(&self.client);
+        self.platform.set_result_status("");
+        self.platform
+            .show_result("Waiting for the endpoint...", false);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(client.chat(&config, &key, &prompt));
+        });
+        self.pending_action = Some(receiver);
+    }
+
+    fn show_action_result(&mut self, result: Result<String, LlmError>) {
+        // Only a real answer may replace the selection; an error or an empty
+        // reply is shown and copied, never typed into the document.
+        let (answer, replaceable) = match result {
+            Ok(answer) if !answer.trim().is_empty() => (answer.trim().to_string(), true),
+            Ok(_) => ("The endpoint returned an empty answer.".to_string(), false),
+            Err(error) => (error.message(), false),
+        };
+        let selection = self.inflight.take().filter(|_| replaceable);
+        let can_replace = selection.as_ref().is_some_and(|selection| {
+            selection.target.is_some_and(|target| {
+                self.platform
+                    .selection_still_there(target, selection.point, &selection.text)
+            })
+        });
+        self.result = Some(ActionResult {
+            answer: answer.clone(),
+            selection,
+        });
+        self.platform.set_result_status("");
+        self.platform.show_result(&answer, can_replace);
+    }
+
+    fn replace_selection(&mut self) {
+        let Some(result) = &self.result else {
+            return;
+        };
+        let Some(selection) = &result.selection else {
+            self.platform
+                .set_result_status("This selection cannot be replaced in this app.");
+            return;
+        };
+        let Some(target) = selection.target else {
+            self.platform
+                .set_result_status("This selection cannot be replaced in this app.");
+            return;
+        };
+        if !self
+            .platform
+            .selection_still_there(target, selection.point, &selection.text)
+        {
+            self.platform
+                .set_result_status("The selection changed. Replace is not available.");
+            return;
+        }
+        let answer = result.answer.clone();
+
+        self.platform.hide_popup();
+        self.platform.hide_result();
+        if self.platform.insert_into(target, &answer) {
+            self.result = None;
+            self.pending = None;
+        } else {
+            self.platform.copy_text(&answer);
+            self.platform.show_result(&answer, true);
+            self.platform
+                .set_result_status("The selection could not be replaced. The text was copied.");
+        }
+    }
+
+    fn save_settings(&self) {
+        if let Some(path) = &self.settings_path {
+            if let Err(error) = self.settings.save(path) {
+                eprintln!("could not save the settings: {error}");
             }
         }
     }
@@ -532,10 +810,15 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.settings_visible()
     }
 
+    pub fn selection_mode(&self) -> bool {
+        self.selection_mode
+    }
+
     pub fn platform(&self) -> &P {
         &self.platform
     }
 
+    /// Test and diagnostics seam: the fake platform is configured here.
     pub fn platform_mut(&mut self) -> &mut P {
         &mut self.platform
     }
