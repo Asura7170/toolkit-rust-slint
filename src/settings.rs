@@ -106,6 +106,8 @@ pub struct Settings {
     pub capture_cap: u16,
     /// Start at login (Linux autostart entry); ignored on other platforms.
     pub autostart_enabled: bool,
+    /// The Popup appears by itself when a mouse selection ends.
+    pub auto_popup_enabled: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +122,7 @@ impl Default for Settings {
             clipboard_cap: Self::DEFAULT_CLIPBOARD_CAP,
             capture_cap: Self::DEFAULT_CAPTURE_CAP,
             autostart_enabled: true,
+            auto_popup_enabled: true,
         }
     }
 }
@@ -202,6 +205,12 @@ impl Settings {
                     }
                     continue;
                 }
+                "auto_popup_enabled" => {
+                    if let Ok(enabled) = value.parse::<bool>() {
+                        settings.auto_popup_enabled = enabled;
+                    }
+                    continue;
+                }
                 "autostart_enabled" => {
                     if let Ok(enabled) = value.parse::<bool>() {
                         settings.autostart_enabled = enabled;
@@ -258,7 +267,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -283,6 +292,7 @@ impl Settings {
             self.hotkeys.double_press.to_text(),
             self.autostart_enabled,
             self.hotkeys.bar.to_text(),
+            self.auto_popup_enabled,
         )
     }
 
@@ -530,6 +540,20 @@ mod tests {
             let settings = Settings::from_text(given);
             assert_eq!(settings.sequences.window_ms, expected, "{given}");
         }
+    }
+
+    #[test]
+    fn the_automatic_popup_toggle_defaults_on_and_round_trips() {
+        assert!(Settings::default().auto_popup_enabled);
+        let settings = Settings::from_text("auto_popup_enabled=false\n");
+        assert!(!settings.auto_popup_enabled);
+        let settings = Settings::from_text("auto_popup_enabled=maybe\n");
+        assert!(settings.auto_popup_enabled, "a bad value keeps the default");
+        let settings = Settings {
+            auto_popup_enabled: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
 
     #[test]

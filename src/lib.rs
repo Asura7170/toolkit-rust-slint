@@ -116,6 +116,9 @@ pub trait ShellPlatform: SelectionProbe {
     fn take_sequence_fired(&mut self) -> bool;
     /// Installs or removes the mouse hook that tracks a drag in Selection mode.
     fn set_selection_mode(&mut self, active: bool);
+    /// Watches for finished mouse drags so the Popup can appear by itself.
+    /// Platforms without a mouse hook keep the default no-op.
+    fn set_auto_popup_watch(&mut self, _active: bool) {}
     /// Shows the Popup with these entries near the point; disabled entries
     /// stay visible but cannot fire. New Action shows only for selections.
     fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point);
@@ -260,6 +263,8 @@ pub enum ShellEvent {
     },
     /// The start-at-login toggle changed in Settings.
     AutostartChanged(bool),
+    /// The automatic Popup toggle changed in Settings.
+    AutoPopupChanged(bool),
     /// The Popup sequence was enabled, disabled or retimed in Settings.
     SequencesChanged { enabled: bool, window_ms: i32 },
     /// The Clipboard/Capture caps were edited in Settings (raw text fields).
@@ -500,6 +505,7 @@ impl<P: ShellPlatform> Shell<P> {
         if let Err(error) = platform.set_sequences(&settings.sequences) {
             eprintln!("the Popup sequence is unavailable: {error}");
         }
+        platform.set_auto_popup_watch(settings.auto_popup_enabled);
         let favorites = settings_path
             .as_deref()
             .map(|path| Favorites::load(&favorites_path(path)))
@@ -802,6 +808,11 @@ impl<P: ShellPlatform> Shell<P> {
                     return;
                 }
                 self.settings.sequences = sequences;
+                self.save_settings();
+            }
+            ShellEvent::AutoPopupChanged(enabled) => {
+                self.settings.auto_popup_enabled = enabled;
+                self.platform.set_auto_popup_watch(enabled);
                 self.save_settings();
             }
             ShellEvent::AutostartChanged(enabled) => match self.platform.set_autostart(enabled) {
@@ -1372,7 +1383,48 @@ impl<P: ShellPlatform> Shell<P> {
                 self.exit_selection_mode();
             }
         }
+        self.poll_auto_popup();
         self.refresh_loupe();
+    }
+
+    /// Raises the Popup for a mouse selection that just ended, when the
+    /// master toggle is on. The platform query is read-only and runs only
+    /// on a release — never mid-drag and never on a timer.
+    fn poll_auto_popup(&mut self) {
+        if self.selection_mode || self.color_picker {
+            return;
+        }
+        if !self.settings.auto_popup_enabled {
+            // Drop stale releases so re-enabling cannot replay an old drag.
+            self.platform.take_selection_release();
+            return;
+        }
+        if self.platform.dragging() {
+            return;
+        }
+        let Some(release) = self.platform.take_selection_release() else {
+            return;
+        };
+        let Some(current) = self.platform.current_selection() else {
+            return;
+        };
+        if current.password {
+            return;
+        }
+        let text = current.text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let point = current.end.unwrap_or(release);
+        let target = self.platform.selection_target(point);
+        self.pending = Some(PendingSelection {
+            text,
+            target,
+            point,
+        });
+        self.pending_capture = None;
+        let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
+        self.platform.show_popup(&entries, true, point);
     }
 
     /// Drains Clipboard changes from the platform listener. Skips, in
