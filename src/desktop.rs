@@ -2,48 +2,67 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Weak;
-use std::time::{Duration, UNIX_EPOCH};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::UNIX_EPOCH;
 
+#[cfg(windows)]
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
+#[cfg(windows)]
 use global_hotkey::GlobalHotKeyManager;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{
-    CloseRequestResponse, Color, ComponentHandle, ModelRc, PhysicalPosition, PhysicalSize,
-    PlatformError, Rgba8Pixel, SharedPixelBuffer, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, ModelRc, PhysicalPosition, PlatformError,
+    VecModel,
 };
+#[cfg(windows)]
+use slint::{PhysicalSize, Rgba8Pixel, SharedPixelBuffer};
+#[cfg(windows)]
 use windows::core::{w, PCWSTR, PWSTR};
+#[cfg(windows)]
 use windows::Win32::Foundation::CloseHandle;
+#[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, DeleteDC, DeleteObject, GetDC, GetDIBits,
     GetObjectW, GetPixel, ReleaseDC, SelectObject, BITMAP, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
     CAPTUREBLT, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ, SRCCOPY,
 };
+#[cfg(windows)]
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
 };
+#[cfg(windows)]
 use windows::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     FOLDERID_Downloads, ILFree, SHGetFileInfoW, SHParseDisplayName, ShellExecuteW, SHFILEINFOW,
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
 };
+#[cfg(windows)]
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, FILEOPENDIALOGOPTIONS, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
     FOS_PATHMUSTEXIST, SIGDN_FILESYSPATH,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetIconInfo, HICON, ICONINFO, SW_SHOWNORMAL,
 };
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
+#[cfg(windows)]
 use windows_sys::Win32::Foundation::{HWND, POINT};
+#[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
 };
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
     SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_NOACTIVATE,
@@ -51,17 +70,25 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::actions::{Action, ActionIcon, EditorStep};
 use crate::capture::{self, Capture};
+#[cfg(windows)]
 use crate::double_chord;
-use crate::hotkeys::{Chord, Hotkeys};
+#[cfg(windows)]
+use crate::hotkeys::Chord;
+use crate::hotkeys::Hotkeys;
 use crate::library::{DownloadCandidate, Favorite};
+#[cfg(windows)]
 use crate::loupe;
 use crate::ocr::Models;
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
-use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
+#[cfg(windows)]
+use crate::selection::Target;
+use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, UiaRead};
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
+#[cfg(windows)]
 use crate::win_double_chord::SequenceHook;
+#[cfg(windows)]
 use crate::win_selection::WindowsSelection;
 use crate::{
     ActionEditor, ActionEntry, Bar, CaptureOverlay, FavoriteEntry, Loupe, Popup, PopupEntry,
@@ -69,6 +96,7 @@ use crate::{
     Tray, WorkArea,
 };
 
+#[cfg(windows)]
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
@@ -95,17 +123,32 @@ pub struct Desktop {
     alert: TimerAlert,
     overlay: CaptureOverlay,
     screen: Option<ScreenCapture>,
+    #[cfg(windows)]
     selection: WindowsSelection,
+    #[cfg(windows)]
     hotkey_manager: Option<GlobalHotKeyManager>,
+    #[cfg(windows)]
     registered_hotkeys: Vec<HotKey>,
+    #[cfg(windows)]
     hotkey_ids: Option<HotkeyIds>,
+    #[cfg(windows)]
     sequence_hook: Option<SequenceHook>,
+    #[cfg(windows)]
     fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
+    #[cfg(windows)]
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
+    #[cfg(windows)]
     clipboard_listener: crate::win_clipboard::ClipboardListener,
     loupe_last: Option<Point>,
+    #[cfg(windows)]
     loupe_pinned: bool,
+    #[cfg(target_os = "linux")]
+    portal_events: std::sync::mpsc::Receiver<crate::ShellEvent>,
+    #[cfg(target_os = "linux")]
+    portal_sender: std::sync::mpsc::Sender<crate::ShellEvent>,
+    #[cfg(target_os = "linux")]
+    loupe_notice_shown: bool,
 }
 
 impl Desktop {
@@ -125,6 +168,8 @@ impl Desktop {
                 let _ = alert.hide();
             }
         });
+        #[cfg(target_os = "linux")]
+        let (portal_sender, portal_events) = std::sync::mpsc::channel();
         Ok(Self {
             bar,
             popup,
@@ -136,18 +181,39 @@ impl Desktop {
             alert,
             overlay,
             screen: None,
+            #[cfg(windows)]
             selection: WindowsSelection::new(),
+            #[cfg(windows)]
             hotkey_manager: None,
+            #[cfg(windows)]
             registered_hotkeys: Vec::new(),
+            #[cfg(windows)]
             hotkey_ids: None,
+            #[cfg(windows)]
             sequence_hook: None,
+            #[cfg(windows)]
             fallback_hotkey: None,
+            #[cfg(windows)]
             previous_foreground: None,
             icons: HashMap::new(),
+            #[cfg(windows)]
             clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
             loupe_last: None,
+            #[cfg(windows)]
             loupe_pinned: false,
+            #[cfg(target_os = "linux")]
+            portal_events,
+            #[cfg(target_os = "linux")]
+            portal_sender,
+            #[cfg(target_os = "linux")]
+            loupe_notice_shown: false,
         })
+    }
+
+    /// The next shell event delivered by a portal thread, if any.
+    #[cfg(target_os = "linux")]
+    pub fn take_portal_event(&mut self) -> Option<ShellEvent> {
+        self.portal_events.try_recv().ok()
     }
 
     /// Connects the Slint callbacks to the shell. Call once the shell exists.
@@ -472,7 +538,13 @@ impl Desktop {
         if let Some(image) = self.icons.get(source) {
             return image.clone();
         }
+        #[cfg(windows)]
         let image = shell_icon(source).unwrap_or_default();
+        #[cfg(not(windows))]
+        let image = match source {
+            IconSource::File(path) => slint::Image::load_from_path(path).unwrap_or_default(),
+            IconSource::AppId(_) => slint::Image::default(),
+        };
         self.icons.insert(source.clone(), image.clone());
         image
     }
@@ -498,6 +570,7 @@ fn icon_parts(icon: &ActionIcon) -> (slint::SharedString, slint::Image, bool) {
 }
 
 /// The native file picker for a user-supplied SVG icon.
+#[cfg(windows)]
 fn pick_svg_dialog() -> Option<PathBuf> {
     unsafe {
         let uninitialize = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
@@ -544,6 +617,7 @@ fn pick_svg_dialog() -> Option<PathBuf> {
 }
 
 impl ShellPlatform for Desktop {
+    #[cfg(windows)]
     fn register_hotkeys(&mut self, hotkeys: &Hotkeys) -> Result<(), String> {
         if let Some(manager) = self.hotkey_manager.take() {
             let _ = manager.unregister_all(&self.registered_hotkeys);
@@ -604,6 +678,135 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn register_hotkeys(&mut self, _hotkeys: &Hotkeys) -> Result<(), String> {
+        // One chord through the GlobalShortcuts portal; the desktop asks
+        // the user to confirm it, and failures degrade to in-app only.
+        crate::linux_portal::spawn_bar_shortcut(self.portal_sender.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
+        crate::linux_portal::event_for_portal_id(id)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_sequences(&mut self, _sequences: &Sequences) -> Result<(), String> {
+        Err(crate::linux_portal::unavailable_notice(
+            "the Popup sequence",
+        ))
+    }
+
+    #[cfg(target_os = "linux")]
+    fn take_sequence_fired(&mut self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_selection_mode(&mut self, _active: bool) {}
+
+    #[cfg(target_os = "linux")]
+    fn show_loupe(&mut self, _at: Point, _readout: bool) {
+        if !self.loupe_notice_shown {
+            self.loupe_notice_shown = true;
+            self.show_result(&crate::linux_portal::unavailable_notice("the Loupe"), false);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_picker(&mut self, _active: bool) {}
+
+    #[cfg(target_os = "linux")]
+    fn take_pick_click(&mut self) -> Option<Point> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pick_pixel(&self, _point: Point) -> Option<(u8, u8, u8)> {
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn begin_capture(&mut self) -> bool {
+        // The desktop's own area selection; the Capture arrives as an event.
+        crate::linux_portal::spawn_screenshot(self.portal_sender.clone())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn clipboard_monitoring(&self) -> bool {
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn pick_svg_file(&mut self) -> Option<PathBuf> {
+        self.show_action_editor_error(&crate::linux_portal::unavailable_notice("the file picker"));
+        None
+    }
+
+    #[cfg(target_os = "linux")]
+    fn insert_text(&mut self, _text: &str) -> bool {
+        // No insertion without copy on this desktop; the shell copies instead.
+        false
+    }
+
+    #[cfg(target_os = "linux")]
+    fn download_candidates(&mut self) -> Vec<DownloadCandidate> {
+        let Some(home) = std::env::var_os("HOME") else {
+            return Vec::new();
+        };
+        let Ok(entries) = std::fs::read_dir(PathBuf::from(home).join("Downloads")) else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let metadata = entry.metadata().ok()?;
+                if !metadata.is_file() {
+                    return None;
+                }
+                let modified_ms = metadata
+                    .modified()
+                    .ok()
+                    .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                    .map(|elapsed| elapsed.as_millis() as u64)
+                    .unwrap_or_default();
+                Some(DownloadCandidate {
+                    path: entry.path(),
+                    size: metadata.len(),
+                    modified_ms,
+                })
+            })
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    fn open_item(&mut self, target: &LaunchTarget) {
+        let spawned = match target {
+            LaunchTarget::Path(path) if path.extension().is_some_and(|ext| ext == "desktop") => {
+                match crate::linux_programs::launch_command(path) {
+                    Some(command) => std::process::Command::new("sh")
+                        .arg("-c")
+                        .arg(command)
+                        .spawn(),
+                    None => return,
+                }
+            }
+            LaunchTarget::Path(path) => std::process::Command::new("xdg-open").arg(path).spawn(),
+            LaunchTarget::Url(url) => std::process::Command::new("xdg-open").arg(url).spawn(),
+            LaunchTarget::AppId(id) => std::process::Command::new("xdg-open").arg(id).spawn(),
+        };
+        if let Err(error) = spawned {
+            eprintln!("could not open the item: {error}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn foreground_app(&mut self) -> Option<PathBuf> {
+        // The desktop does not expose other windows; Recents learns only
+        // from items opened through the Bar.
+        None
+    }
+    #[cfg(windows)]
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
         if self
             .fallback_hotkey
@@ -628,6 +831,7 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
         self.sequence_hook = None;
         if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
@@ -659,12 +863,14 @@ impl ShellPlatform for Desktop {
         Ok(())
     }
 
+    #[cfg(windows)]
     fn take_sequence_fired(&mut self) -> bool {
         self.sequence_hook
             .as_mut()
             .is_some_and(SequenceHook::take_fired)
     }
 
+    #[cfg(windows)]
     fn set_selection_mode(&mut self, active: bool) {
         self.selection.set_mode(active);
     }
@@ -716,6 +922,7 @@ impl ShellPlatform for Desktop {
         self.popup.window().is_visible()
     }
 
+    #[cfg(windows)]
     fn show_loupe(&mut self, at: Point, readout: bool) {
         // The toolkit's own windows are never magnified: the frame is skipped
         // instead of capturing the Loupe or the Bar underneath the cursor.
@@ -770,6 +977,7 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
     fn hide_loupe(&mut self) {
         if self.loupe.window().is_visible() {
             if let Err(error) = self.loupe.hide() {
@@ -779,14 +987,27 @@ impl ShellPlatform for Desktop {
         self.loupe_last = None;
     }
 
+    #[cfg(target_os = "linux")]
+    fn hide_loupe(&mut self) {
+        self.loupe_notice_shown = false;
+        if self.loupe.window().is_visible() {
+            if let Err(error) = self.loupe.hide() {
+                eprintln!("could not hide the Loupe: {error}");
+            }
+        }
+        self.loupe_last = None;
+    }
+    #[cfg(windows)]
     fn set_picker(&mut self, active: bool) {
         self.selection.set_picker(active);
     }
 
+    #[cfg(windows)]
     fn take_pick_click(&mut self) -> Option<Point> {
         self.selection.take_pick_click()
     }
 
+    #[cfg(windows)]
     fn pick_pixel(&self, point: Point) -> Option<(u8, u8, u8)> {
         if toolkit_window_at(point) {
             return None;
@@ -820,6 +1041,7 @@ impl ShellPlatform for Desktop {
         self.result.window().is_visible()
     }
 
+    #[cfg(windows)]
     fn begin_capture(&mut self) -> bool {
         let Some((origin, capture)) = grab_virtual_screen() else {
             eprintln!("the Capture could not read the virtual screen");
@@ -857,6 +1079,7 @@ impl ShellPlatform for Desktop {
         true
     }
 
+    #[cfg(windows)]
     fn clipboard_change(&mut self) -> Option<crate::history::ClipboardObservation> {
         if !self.clipboard_listener.take_pending() {
             return None;
@@ -865,10 +1088,12 @@ impl ShellPlatform for Desktop {
         self.clipboard_listener.observe(payload)
     }
 
+    #[cfg(windows)]
     fn clipboard_sequence(&self) -> u32 {
         self.clipboard_listener.sequence()
     }
 
+    #[cfg(windows)]
     fn clipboard_monitoring(&self) -> bool {
         self.clipboard_listener.available()
     }
@@ -888,6 +1113,7 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
     fn show_bar(&mut self) {
         self.previous_foreground = foreground_window();
         if let Err(error) = self.bar.show() {
@@ -899,6 +1125,16 @@ impl ShellPlatform for Desktop {
             .with_winit_window(|window| window.focus_window());
     }
 
+    #[cfg(target_os = "linux")]
+    fn show_bar(&mut self) {
+        if let Err(error) = self.bar.show() {
+            eprintln!("could not show the Bar: {error}");
+            return;
+        }
+        self.bar
+            .window()
+            .with_winit_window(|window| window.focus_window());
+    }
     fn hide_bar(&mut self) {
         if let Err(error) = self.bar.hide() {
             eprintln!("could not hide the Bar: {error}");
@@ -951,6 +1187,7 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
     fn insert_text(&mut self, text: &str) -> bool {
         let Some(target) = self.previous_foreground else {
             return false;
@@ -1137,6 +1374,7 @@ impl ShellPlatform for Desktop {
         self.action_editor.window().is_visible()
     }
 
+    #[cfg(windows)]
     fn pick_svg_file(&mut self) -> Option<PathBuf> {
         pick_svg_dialog()
     }
@@ -1170,6 +1408,7 @@ impl ShellPlatform for Desktop {
         programs::scan()
     }
 
+    #[cfg(windows)]
     fn download_candidates(&mut self) -> Vec<DownloadCandidate> {
         let Some(folder) = programs::known_folder(&FOLDERID_Downloads) else {
             return Vec::new();
@@ -1199,6 +1438,7 @@ impl ShellPlatform for Desktop {
             .collect()
     }
 
+    #[cfg(windows)]
     fn open_item(&mut self, target: &LaunchTarget) {
         match target {
             LaunchTarget::Path(path) => shell_open(&path.to_string_lossy()),
@@ -1214,6 +1454,7 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
     fn foreground_app(&mut self) -> Option<PathBuf> {
         unsafe {
             let window = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
@@ -1255,6 +1496,7 @@ impl ShellPlatform for Desktop {
 }
 
 /// The window that was in front of the Bar, if any.
+#[cfg(windows)]
 fn foreground_window() -> Option<HWND> {
     let window = unsafe { GetForegroundWindow() };
     (!window.is_null()).then_some(window)
@@ -1262,6 +1504,7 @@ fn foreground_window() -> Option<HWND> {
 
 /// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph
 /// becomes its two surrogate units, so insertion handles it.
+#[cfg(windows)]
 fn unicode_inputs(text: &str) -> Vec<INPUT> {
     text.encode_utf16()
         .flat_map(|unit| {
@@ -1283,6 +1526,7 @@ fn unicode_inputs(text: &str) -> Vec<INPUT> {
         .collect()
 }
 
+#[cfg(windows)]
 pub(crate) fn send_unicode(text: &str) -> bool {
     let inputs = unicode_inputs(text);
     if inputs.is_empty() {
@@ -1298,6 +1542,7 @@ pub(crate) fn send_unicode(text: &str) -> bool {
     sent == inputs.len() as u32
 }
 
+#[cfg(windows)]
 fn shell_open(text: &str) {
     let wide = to_wide(text);
     let result = unsafe {
@@ -1315,6 +1560,7 @@ fn shell_open(text: &str) {
     }
 }
 
+#[cfg(windows)]
 fn shell_icon(source: &IconSource) -> Option<slint::Image> {
     unsafe {
         let mut info = SHFILEINFOW::default();
@@ -1358,6 +1604,7 @@ fn shell_icon(source: &IconSource) -> Option<slint::Image> {
     }
 }
 
+#[cfg(windows)]
 fn icon_to_image(icon: HICON) -> Option<slint::Image> {
     unsafe {
         let mut info = ICONINFO::default();
@@ -1459,6 +1706,7 @@ fn icon_to_image(icon: HICON) -> Option<slint::Image> {
     }
 }
 
+#[cfg(windows)]
 fn mask_pixels(dc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8>> {
     if mask.0.is_null() {
         return None;
@@ -1494,6 +1742,7 @@ fn mask_pixels(dc: HDC, mask: HBITMAP, width: u32, height: u32) -> Option<Vec<u8
     Some(mask_pixels)
 }
 
+#[cfg(windows)]
 fn cleanup_bitmaps(info: &ICONINFO) {
     unsafe {
         if !info.hbmColor.0.is_null() {
@@ -1505,12 +1754,14 @@ fn cleanup_bitmaps(info: &ICONINFO) {
     }
 }
 
+#[cfg(windows)]
 fn to_wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
 /// BitBlt once over the whole virtual screen, top-down RGBA for Slint and
 /// OCR. Coordinates are physical because the process is DPI aware.
+#[cfg(windows)]
 fn grab_virtual_screen() -> Option<(Point, Capture)> {
     unsafe {
         let x = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -1596,6 +1847,7 @@ fn grab_virtual_screen() -> Option<(Point, Capture)> {
     }
 }
 
+#[cfg(windows)]
 fn primary_work_area() -> WorkArea {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
@@ -1622,6 +1874,18 @@ fn primary_work_area() -> WorkArea {
 }
 
 /// Maps a Settings chord to the platform hotkey, when the key is supported.
+#[cfg(not(windows))]
+fn primary_work_area() -> WorkArea {
+    // shortcut: the compositor decides placement on this desktop; this
+    // fallback only keeps Popup and alert clamping arithmetic in bounds.
+    WorkArea {
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+    }
+}
+#[cfg(windows)]
 fn chord_hotkey(chord: &Chord) -> Option<HotKey> {
     let mut modifiers = Modifiers::empty();
     if chord.ctrl {
@@ -1639,6 +1903,7 @@ fn chord_hotkey(chord: &Chord) -> Option<HotKey> {
     Some(HotKey::new(Some(modifiers), code_for(&chord.key)?))
 }
 
+#[cfg(windows)]
 fn code_for(key: &str) -> Option<Code> {
     match key {
         "SPACE" => return "Space".parse().ok(),
@@ -1656,6 +1921,7 @@ fn code_for(key: &str) -> Option<Code> {
     name.parse().ok()
 }
 
+#[cfg(windows)]
 impl SelectionProbe for Desktop {
     fn uia_selection(&self, point: Point) -> UiaRead {
         self.selection.uia_selection(point)
@@ -1712,9 +1978,52 @@ impl SelectionProbe for Desktop {
 
 /// The source pixels around the cursor the Loupe shows, at 3x in the UI
 /// (123 display pixels).
+#[cfg(not(windows))]
+impl SelectionProbe for Desktop {
+    fn uia_selection(&self, _point: Point) -> UiaRead {
+        UiaRead::NoSelection
+    }
+
+    fn classic_selection(&self, _point: Point) -> Option<String> {
+        None
+    }
+
+    fn surface(&self, _point: Point) -> Surface {
+        Surface::Other
+    }
+
+    fn clipboard_payload(&self) -> ClipboardPayload {
+        let Ok(mut clipboard) = arboard::Clipboard::new() else {
+            return ClipboardPayload::Empty;
+        };
+        if let Ok(text) = clipboard.get_text() {
+            return ClipboardPayload::Text(text);
+        }
+        if let Ok(image) = clipboard.get_image() {
+            return ClipboardPayload::Image {
+                width: image.width,
+                height: image.height,
+                bytes: image.bytes.into_owned(),
+            };
+        }
+        ClipboardPayload::Empty
+    }
+
+    fn simulate_copy(&mut self) -> Option<String> {
+        self.show_result(
+            &crate::linux_portal::unavailable_notice("Reading the selected text"),
+            false,
+        );
+        None
+    }
+
+    fn restore_clipboard(&mut self, _prior: &ClipboardPayload) {}
+}
+#[cfg(windows)]
 const LENS: i32 = 41;
 
 /// One 41x41 screen crop centred on the cursor, scaled 3x by the Loupe window.
+#[cfg(windows)]
 fn capture_around(point: Point) -> Option<slint::Image> {
     unsafe {
         let screen = GetDC(None);
@@ -1801,6 +2110,7 @@ fn capture_around(point: Point) -> Option<slint::Image> {
 }
 
 /// The exact screen pixel, in the same coordinates as the cursor and the crop.
+#[cfg(windows)]
 fn pixel_at(point: Point) -> Option<(u8, u8, u8)> {
     unsafe {
         let screen = GetDC(None);
@@ -1820,6 +2130,7 @@ fn pixel_at(point: Point) -> Option<(u8, u8, u8)> {
 }
 
 /// True when the window under the point belongs to the toolkit itself.
+#[cfg(windows)]
 fn toolkit_window_at(point: Point) -> bool {
     let window = unsafe {
         WindowFromPoint(POINT {
@@ -1839,6 +2150,7 @@ fn toolkit_window_at(point: Point) -> bool {
 /// primary work area so the crop under the cursor is never covered.
 // shortcut: placement uses the primary work area; off-primary monitors may
 // clip until monitor-aware placement is added.
+#[cfg(windows)]
 fn loupe_position(at: Point, size: slint::PhysicalSize) -> (i32, i32) {
     let area = primary_work_area();
     let right = area.x + area.width as i32;
@@ -1854,7 +2166,7 @@ fn loupe_position(at: Point, size: slint::PhysicalSize) -> (i32, i32) {
     (x.max(area.x), y.max(area.y))
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use crate::routing::IconSource;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;

@@ -4,10 +4,10 @@
 
 **Blocked by:** 03: Favorites, Recents and downloads in the Bar; 10: Capture with OCR and model downloads on Windows.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] GNOME and KDE: the Bar hotkey registration shows the desktop confirmation dialog and then works system-wide
-- [ ] Empty Bar lists Linux Favorites/Recents/downloads; typing a program name opens it (Recents learns only Bar-opened items)
-- [ ] Capture uses the desktop's area selection and OCRs it with the same bundled small models
-- [ ] Swapping an unavailable capability (e.g. Loupe) shows an explicit unavailable notice, never a silent no-op
-- [ ] AGENTS.md records the chosen Linux build environment and the AppImage dependencies it bundles
+- [x] Empty Bar lists Linux Favorites/Recents/downloads; typing a program name opens it (Recents learns only Bar-opened items)
+- [x] Capture uses the desktop's area selection and OCRs it with the same bundled small models
+- [x] Swapping an unavailable capability (e.g. Loupe) shows an explicit unavailable notice, never a silent no-op
+- [x] AGENTS.md records the chosen Linux build environment and the AppImage dependencies it bundles
