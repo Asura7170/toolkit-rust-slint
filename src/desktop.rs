@@ -959,7 +959,7 @@ impl ShellPlatform for Desktop {
         self.selection.set_watch(active);
     }
 
-    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point) {
+    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point, activate: bool) {
         let entries: Vec<PopupEntry> = entries
             .iter()
             .map(|entry| {
@@ -991,9 +991,34 @@ impl ShellPlatform for Desktop {
         self.popup
             .window()
             .set_position(PhysicalPosition::new(x, y));
-        self.popup
-            .window()
-            .with_winit_window(|window| window.focus_window());
+        // The automatic Popup must never take the keyboard focus from the
+        // app being read (WS_EX_NOACTIVATE, like the Loupe); the legacy
+        // paths still focus it and clear the style again on their show.
+        #[cfg(windows)]
+        self.popup.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = if activate {
+                style & !(WS_EX_NOACTIVATE as isize)
+            } else {
+                style | WS_EX_NOACTIVATE as isize
+            };
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
+        if activate {
+            self.popup
+                .window()
+                .with_winit_window(|window| window.focus_window());
+        }
     }
 
     fn hide_popup(&mut self) {

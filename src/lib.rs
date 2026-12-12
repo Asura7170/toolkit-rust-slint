@@ -121,7 +121,9 @@ pub trait ShellPlatform: SelectionProbe {
     fn set_auto_popup_watch(&mut self, _active: bool) {}
     /// Shows the Popup with these entries near the point; disabled entries
     /// stay visible but cannot fire. New Action shows only for selections.
-    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point);
+    /// activate=false keeps keyboard focus in the app being read from:
+    /// the automatic Popup never steals it (Escape is polled instead).
+    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point, activate: bool);
     fn hide_popup(&mut self);
     fn popup_visible(&self) -> bool;
     /// Shows the Action editor at the given step, previewing the chosen icon.
@@ -663,7 +665,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.pending_capture = Some(capture);
                 let entries = self.capture_popup_entries();
-                self.platform.show_popup(&entries, false, at);
+                self.platform.show_popup(&entries, false, at, true);
             }
             ShellEvent::LoupeHotkey => self.toggle_standalone_loupe(),
             ShellEvent::Escape => {
@@ -1130,7 +1132,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.pending_capture = Some(capture);
         let entries = self.capture_popup_entries();
         let at = self.platform.cursor();
-        self.platform.show_popup(&entries, false, at);
+        self.platform.show_popup(&entries, false, at, true);
     }
 
     /// Marks the platform clipboard sequence after our own write so the poll
@@ -1409,6 +1411,10 @@ impl<P: ShellPlatform> Shell<P> {
     /// selection that stopped changing for the settle interval. The
     /// platform query is read-only — never mid-drag, never a copy.
     fn poll_auto_popup(&mut self) {
+        if self.platform.popup_visible() && self.platform.escape_pressed() {
+            self.dismiss_popup();
+            return;
+        }
         if self.selection_mode {
             return;
         }
@@ -1474,7 +1480,7 @@ impl<P: ShellPlatform> Shell<P> {
         });
         self.auto_shown = Some((text, current.end));
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
-        self.platform.show_popup(&entries, true, point);
+        self.platform.show_popup(&entries, true, point, false);
     }
 
     /// Counts a keyboard selection across polls and raises the Popup once
@@ -1592,8 +1598,10 @@ impl<P: ShellPlatform> Shell<P> {
             point,
         });
         self.pending_capture = None;
+        self.auto_candidate = None;
+        self.auto_shown = None;
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
-        self.platform.show_popup(&entries, true, point);
+        self.platform.show_popup(&entries, true, point, true);
     }
 
     fn dismiss_popup(&mut self) {
@@ -1711,7 +1719,8 @@ impl<P: ShellPlatform> Shell<P> {
     fn reopen_popup(&mut self) {
         if let Some(pending) = &self.pending {
             let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
-            self.platform.show_popup(&entries, true, pending.point);
+            self.platform
+                .show_popup(&entries, true, pending.point, true);
         }
     }
 

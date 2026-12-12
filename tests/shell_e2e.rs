@@ -50,6 +50,8 @@ struct FakePlatform {
     popup_actions: Vec<String>,
     popup_enabled: Vec<bool>,
     popup_point: Option<Point>,
+    popup_hide_calls: usize,
+    popup_activate_calls: Vec<bool>,
     capture_started: bool,
     capture_available: bool,
     copied_images: Vec<Capture>,
@@ -143,6 +145,8 @@ impl FakePlatform {
             popup_actions: Vec::new(),
             popup_enabled: Vec::new(),
             popup_point: None,
+            popup_hide_calls: 0,
+            popup_activate_calls: Vec::new(),
             capture_started: false,
             capture_available: true,
             copied_images: Vec::new(),
@@ -267,8 +271,15 @@ impl ShellPlatform for FakePlatform {
         }
     }
 
-    fn show_popup(&mut self, entries: &[toolkit::PopupItem], _new_action: bool, at: Point) {
+    fn show_popup(
+        &mut self,
+        entries: &[toolkit::PopupItem],
+        _new_action: bool,
+        at: Point,
+        activate: bool,
+    ) {
         self.popup_visible = true;
+        self.popup_activate_calls.push(activate);
         self.popup_actions = entries.iter().map(|entry| entry.name.clone()).collect();
         self.popup_enabled = entries.iter().map(|entry| entry.enabled).collect();
         self.popup_point = Some(at);
@@ -306,6 +317,7 @@ impl ShellPlatform for FakePlatform {
 
     fn hide_popup(&mut self) {
         self.popup_visible = false;
+        self.popup_hide_calls += 1;
     }
 
     fn popup_visible(&self) -> bool {
@@ -1733,6 +1745,87 @@ fn a_double_click_in_a_password_field_or_own_window_stays_silent() {
     shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
     shell.poll();
     assert!(!shell.platform().popup_visible, "own windows stay silent");
+}
+
+#[test]
+fn a_new_selection_reanchors_an_open_popup_without_hiding_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_hide_calls, 0);
+
+    shell.platform_mut().current = Some(auto_selection("second words", Point { x: 380, y: 300 }));
+    for _ in 0..8 {
+        shell.poll();
+    }
+
+    assert!(shell.platform().popup_visible, "still open, never closed");
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 380, y: 300 }),
+        "anchored at the new selection"
+    );
+    assert_eq!(shell.platform().popup_hide_calls, 0, "re-anchored in place");
+}
+
+#[test]
+fn escape_by_polling_dismisses_the_automatic_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "Escape dismisses a Popup that never took focus"
+    );
+
+    shell.platform_mut().escape = false;
+    for _ in 0..10 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the same selection does not raise it again"
+    );
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 360, y: 280 }));
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 360, y: 280 }));
+}
+
+#[test]
+fn the_automatic_popup_never_activates_but_the_hotkey_popup_still_does() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [false],
+        "the automatic Popup never steals focus"
+    );
+
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [true],
+        "the legacy hotkey Popup keeps its focus until ticket 05"
+    );
 }
 
 #[test]
