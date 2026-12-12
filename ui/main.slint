@@ -367,6 +367,8 @@ export component Settings inherits Window {
     in-out property <string> clipboard-keyword: "p";
     in-out property <string> timer-keyword: "t";
     in-out property <string> capture-keyword: "x";
+    in-out property <string> clipboard-capacity: "20";
+    in-out property <string> capture-capacity: "10";
     in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
     in-out property <string> selected-text-hotkey: "Ctrl+Alt+W";
     in-out property <string> capture-hotkey: "Ctrl+Alt+X";
@@ -395,6 +397,7 @@ export component Settings inherits Window {
     callback ocr-model-chosen(string);
     callback ocr-download-requested(string);
     callback sequences-edited(bool, int);
+    callback caps-edited(string, string);
     callback llm-saved(LlmSetup);
     callback llm-test-requested();
     callback favorite-added(string, string);
@@ -585,6 +588,63 @@ export component Settings inherits Window {
                                 timer: root.timer-keyword,
                                 capture: root.capture-keyword,
                             });
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: "Clipboard and Captures";
+                color: #1b1e24;
+                font-size: 15px;
+            }
+
+            Text {
+                text: "Copies and Captures kept in memory only, never written to disk. 0 disables a list; the maximum is 200.";
+                color: #4a4f59;
+                font-size: 13px;
+                wrap: word-wrap;
+            }
+
+            VerticalLayout {
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Clipboard entries";
+                        color: #4a4f59;
+                        font-size: 14px;
+                        width: 150px;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.clipboard-capacity;
+                        horizontal-stretch: 1;
+                        edited(text) => {
+                            root.caps-edited(root.clipboard-capacity, root.capture-capacity);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    Text {
+                        text: "Captures kept";
+                        color: #4a4f59;
+                        font-size: 14px;
+                        width: 150px;
+                        vertical-alignment: center;
+                    }
+
+                    LineEdit {
+                        text <=> root.capture-capacity;
+                        horizontal-stretch: 1;
+                        edited(text) => {
+                            root.caps-edited(root.clipboard-capacity, root.capture-capacity);
                         }
                     }
                 }
