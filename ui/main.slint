@@ -1,20 +1,45 @@
-import { VerticalBox } from "std-widgets.slint";
+import { LineEdit, ListView, VerticalBox } from "std-widgets.slint";
+
+export struct ResultRow {
+    title: string,
+    subtitle: string,
+}
+
+export struct KeywordSet {
+    calculator: string,
+    emoji: string,
+    color: string,
+    clipboard: string,
+    timer: string,
+    capture: string,
+}
 
 export component Bar inherits Window {
     title: "Bar";
     width: 580px;
-    height: 132px;
+    height: 80px + min(root.rows.length, 5) * 44px;
     no-frame: true;
     always-on-top: true;
     background: #15171c;
     forward-focus: query;
 
+    in property <[ResultRow]> rows;
+    in-out property <int> selected: 0;
+
     callback hide-requested();
+    callback query-edited(string);
+    callback row-activated(int);
 
     key-scope := FocusScope {
         capture-key-pressed(event) => {
             if event.text == Key.Escape {
                 root.hide-requested();
+                accept
+            } else if event.text == Key.DownArrow && root.rows.length > 0 {
+                root.selected = min(root.selected + 1, root.rows.length - 1);
+                accept
+            } else if event.text == Key.UpArrow && root.rows.length > 0 {
+                root.selected = max(root.selected - 1, 0);
                 accept
             } else {
                 reject
@@ -38,6 +63,15 @@ export component Bar inherits Window {
                         font-size: 17px;
                         horizontal-stretch: 1;
                         vertical-alignment: center;
+
+                        edited => {
+                            root.selected = 0;
+                            root.query-edited(query.text);
+                        }
+
+                        accepted => {
+                            root.row-activated(root.selected);
+                        }
                     }
                 }
 
@@ -51,10 +85,39 @@ export component Bar inherits Window {
                 }
             }
 
-            Text {
-                text: "No Favorites or Recents yet";
-                color: #8b93a1;
-                font-size: 13px;
+            if root.rows.length > 0 : ListView {
+                height: min(root.rows.length, 5) * 44px;
+
+                for row[index] in root.rows : Rectangle {
+                    height: 44px;
+                    border-radius: 6px;
+                    background: index == root.selected ? #232833 : transparent;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+
+                            Text {
+                                text: row.title;
+                                color: #e6e9ef;
+                                font-size: 15px;
+                                overflow: elide;
+                            }
+
+                            Text {
+                                text: row.subtitle;
+                                color: #8b93a1;
+                                font-size: 12px;
+                                visible: row.subtitle != "";
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -63,17 +126,200 @@ export component Bar inherits Window {
 export component Settings inherits Window {
     title: "Settings";
     width: 480px;
-    height: 360px;
+    height: 440px;
     background: #f7f7f8;
+
+    in-out property <string> calculator-keyword: "1";
+    in-out property <string> emoji-keyword: "e";
+    in-out property <string> color-keyword: "c";
+    in-out property <string> clipboard-keyword: "p";
+    in-out property <string> timer-keyword: "t";
+    in-out property <string> capture-keyword: "x";
+
+    callback keywords-edited(KeywordSet);
 
     VerticalBox {
         padding: 24px;
+        spacing: 10px;
+        alignment: start;
 
         Text {
             text: "Settings";
             color: #1b1e24;
             font-size: 22px;
             font-weight: 600;
+        }
+
+        Text {
+            text: "Bar keywords";
+            color: #1b1e24;
+            font-size: 15px;
+        }
+
+        VerticalLayout {
+            spacing: 6px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Calculator";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.calculator-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Emoji";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.emoji-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Color";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.color-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Clipboard";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.clipboard-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Timer";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.timer-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    text: "Capture";
+                    color: #4a4f59;
+                    font-size: 14px;
+                    width: 150px;
+                    vertical-alignment: center;
+                }
+
+                LineEdit {
+                    text <=> root.capture-keyword;
+                    horizontal-stretch: 1;
+                    edited(text) => {
+                        root.keywords-edited({
+                            calculator: root.calculator-keyword,
+                            emoji: root.emoji-keyword,
+                            color: root.color-keyword,
+                            clipboard: root.clipboard-keyword,
+                            timer: root.timer-keyword,
+                            capture: root.capture-keyword,
+                        });
+                    }
+                }
+            }
         }
     }
 }

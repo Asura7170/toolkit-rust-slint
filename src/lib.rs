@@ -1,6 +1,14 @@
 slint::include_modules!();
 
+pub mod calculator;
 pub mod desktop;
+pub mod routing;
+pub mod settings;
+
+use std::path::PathBuf;
+
+use routing::{Router, Row, RowAction};
+use settings::Keywords;
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,7 +36,11 @@ pub trait ShellPlatform {
     /// Physical size of the Bar, valid after it has been shown.
     fn bar_size(&self) -> (u32, u32);
     fn move_bar(&mut self, position: (i32, i32));
-    fn show_settings(&mut self);
+    /// Replaces the rows shown in the Bar and selects the given index.
+    fn display_results(&mut self, rows: &[Row], selected: usize);
+    /// Copies the text to the Clipboard.
+    fn copy_text(&mut self, text: &str);
+    fn show_settings(&mut self, keywords: &Keywords);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -46,6 +58,12 @@ pub enum ShellEvent {
     Settings,
     /// The Settings window was closed.
     SettingsClosed,
+    /// The text in the Bar changed.
+    QueryEdited(String),
+    /// Enter was pressed on a row of the current results.
+    Activate(usize),
+    /// A keyword was edited in Settings.
+    KeywordsChanged(Keywords),
     /// Quit was requested from the tray.
     Quit,
 }
@@ -53,14 +71,33 @@ pub enum ShellEvent {
 /// Resident state machine: the public surface the end-to-end harness drives.
 pub struct Shell<P: ShellPlatform> {
     platform: P,
+    router: Router,
+    settings: settings::Settings,
+    settings_path: Option<PathBuf>,
+    rows: Vec<Row>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
-    pub fn new(mut platform: P) -> Self {
+    pub fn new(platform: P) -> Self {
+        Self::with_settings(platform, settings::Settings::default(), None)
+    }
+
+    pub fn with_settings(
+        mut platform: P,
+        settings: settings::Settings,
+        settings_path: Option<PathBuf>,
+    ) -> Self {
         if let Err(error) = platform.register_hotkey() {
             eprintln!("the Alt+Space hotkey is unavailable: {error}");
         }
-        Self { platform }
+        let router = Router::new(settings.keywords.clone());
+        Self {
+            platform,
+            router,
+            settings,
+            settings_path,
+            rows: Vec::new(),
+        }
     }
 
     pub fn handle(&mut self, event: ShellEvent) {
@@ -84,9 +121,35 @@ impl<P: ShellPlatform> Shell<P> {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 }
-                self.platform.show_settings();
+                self.platform.show_settings(&self.settings.keywords);
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
+            ShellEvent::QueryEdited(text) => {
+                let routed = self.router.route(&text);
+                self.rows = routed.rows;
+                self.platform.display_results(&self.rows, routed.selected);
+            }
+            ShellEvent::Activate(index) => {
+                if let Some(row) = self.rows.get(index) {
+                    match &row.action {
+                        RowAction::Copy(text) => self.platform.copy_text(text),
+                        RowAction::Stub => {}
+                    }
+                }
+            }
+            ShellEvent::KeywordsChanged(keywords) => {
+                let Some(keywords) = keywords.normalized() else {
+                    eprintln!("ignored Bar keywords containing whitespace or duplicates");
+                    return;
+                };
+                self.settings.keywords = keywords;
+                self.router.set_keywords(self.settings.keywords.clone());
+                if let Some(path) = &self.settings_path {
+                    if let Err(error) = self.settings.save(path) {
+                        eprintln!("could not save the settings: {error}");
+                    }
+                }
+            }
             ShellEvent::Quit => self.platform.quit(),
         }
     }
@@ -101,5 +164,9 @@ impl<P: ShellPlatform> Shell<P> {
 
     pub fn platform(&self) -> &P {
         &self.platform
+    }
+
+    pub fn settings(&self) -> &settings::Settings {
+        &self.settings
     }
 }

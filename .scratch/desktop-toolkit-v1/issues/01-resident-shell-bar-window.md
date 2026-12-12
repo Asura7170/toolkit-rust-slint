@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Starting the app shows a tray icon and no window; Alt+Space opens the Bar at top centre within the 150 ms warm target, and Escape and focus loss hide it
 - [ ] The Bar opens empty (no query, no results) without errors on a machine with no Favorites yet

@@ -4,7 +4,7 @@
 
 **Blocked by:** 01: Resident shell and Bar window.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Keyword + space enters only that mode; leaving the keyword returns to global results with no mixing
 - [ ] Ask AI leads by default, but an exact program/Favorite prefix, a math expression, a color, a duration or an emoji name leads instead; Enter always runs the selected row
