@@ -45,8 +45,7 @@ use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target,
-    UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target, UiaRead,
 };
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
@@ -1782,7 +1781,10 @@ impl<P: ShellPlatform> Shell<P> {
         };
         // A keyboard copy leaves the cursor anywhere; anchor at the end
         // of the live selection when it exposes its rectangle.
-        let anchor = current.as_ref().and_then(|current| current.end).unwrap_or(point);
+        let anchor = current
+            .as_ref()
+            .and_then(|current| current.end)
+            .unwrap_or(point);
         let Some(index) = self.direct_action_index() else {
             let notice = format!(
                 "The Direct shortcut Action \"{}\" no longer exists. Choose another Action in Settings.",
@@ -1810,10 +1812,7 @@ impl<P: ShellPlatform> Shell<P> {
     /// Catalog index of the configured Direct shortcut Action: the
     /// shared catalog resolution, with no fallback Action.
     fn direct_action_index(&self) -> Option<usize> {
-        actions::direct_action_index(
-            &self.actions,
-            &self.settings.sequences.direct_action,
-        )
+        actions::direct_action_index(&self.actions, &self.settings.sequences.direct_action)
     }
 
     fn dismiss_popup(&mut self) {

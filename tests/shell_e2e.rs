@@ -1345,10 +1345,7 @@ fn the_action_result_opens_anchored_where_the_automatic_popup_was() {
 fn the_direct_shortcut_result_opens_anchored_at_the_selection_end() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
-    shell.platform_mut().current = Some(auto_selection(
-        "Fresh copy",
-        Point { x: 320, y: 260 },
-    ));
+    shell.platform_mut().current = Some(auto_selection("Fresh copy", Point { x: 320, y: 260 }));
 
     shell.poll();
 
@@ -1570,7 +1567,12 @@ fn two_different_copies_drained_before_the_check_trigger_nothing() {
     platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
     platform.push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
     platform.sequence_fired = true;
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
     shell.poll();
 
@@ -1587,12 +1589,19 @@ fn a_first_copy_drained_in_an_earlier_poll_is_the_one_compared() {
     platform.target = Some(Target(11));
     platform.still_there = true;
     platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
     shell.poll();
 
     // The second copy drains in the poll that sees the sequence fired.
     shell.platform_mut().uia = UiaRead::Text("second fragment".to_string());
-    shell.platform_mut().push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
     shell.platform_mut().sequence_fired = true;
     shell.poll();
 
@@ -1611,7 +1620,12 @@ fn two_identical_copies_drained_in_one_poll_run_the_action() {
     platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
     platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
     platform.sequence_fired = true;
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
     shell.poll();
     poll_until(&mut shell, |platform| {
@@ -1634,11 +1648,19 @@ fn the_direct_shortcut_runs_on_the_first_copy_when_no_live_selection_reads() {
     platform.still_there = true;
     platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
     platform.sequence_fired = true;
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
     shell.poll();
 
-    assert!(!shell.platform().popup_visible, "no Popup on the Direct shortcut");
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() == Some("Hola")
     });
@@ -1673,7 +1695,12 @@ fn the_copied_payload_fallback_never_runs_over_a_password_or_own_window_selectio
         platform.cursor = Point { x: 70, y: 80 };
         platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
         platform.sequence_fired = true;
-        let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+        let mut shell = shell_with_llm_on(
+            platform,
+            chat.clone(),
+            Some("sk-test"),
+            FakeCredentials::default(),
+        );
 
         shell.poll();
 
@@ -1690,7 +1717,12 @@ fn the_copied_payload_fallback_never_runs_when_the_focused_selection_differs() {
     platform.cursor = Point { x: 70, y: 80 };
     platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
     platform.sequence_fired = true;
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
     shell.poll();
 
@@ -1705,7 +1737,12 @@ fn the_copied_payload_fallback_never_runs_on_a_sensitive_copy() {
     platform.cursor = Point { x: 70, y: 80 };
     platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), true);
     platform.sequence_fired = true;
-    let mut shell = shell_with_llm_on(platform, chat.clone(), Some("sk-test"), FakeCredentials::default());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
     shell.poll();
 
@@ -1804,7 +1841,11 @@ fn an_unknown_direct_action_stays_silent_while_fullscreen_is_in_front() {
 
     shell.poll();
 
-    assert_eq!(shell.platform().result_text, None, "no notice over fullscreen");
+    assert_eq!(
+        shell.platform().result_text,
+        None,
+        "no notice over fullscreen"
+    );
     assert!(chat.calls().is_empty(), "no Action runs");
 }
 
@@ -2432,7 +2473,10 @@ fn escape_pressed_before_the_popup_opens_does_not_dismiss_it() {
 
     shell.platform_mut().escape = false;
     shell.poll();
-    assert!(shell.platform().popup_visible, "still open after the release");
+    assert!(
+        shell.platform().popup_visible,
+        "still open after the release"
+    );
 
     shell.platform_mut().escape = true;
     shell.poll();
@@ -2549,7 +2593,10 @@ fn leaving_fullscreen_does_not_resurrect_a_selection_already_served() {
 
     shell.platform_mut().escape = true;
     shell.poll();
-    assert!(!shell.platform().popup_visible, "dismissed before fullscreen");
+    assert!(
+        !shell.platform().popup_visible,
+        "dismissed before fullscreen"
+    );
     shell.platform_mut().escape = false;
 
     // Unreadable, then own-window readings while the selection is served.
