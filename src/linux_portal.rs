@@ -203,6 +203,11 @@ pub fn capture_from_file(path: &Path) -> Option<Capture> {
     capture_from_png(&std::fs::read(path).ok()?)
 }
 
+/// The path of the first picked file URI, if any.
+pub fn svg_path_from_uris(uris: &[&str]) -> Option<std::path::PathBuf> {
+    uris.first().and_then(|uri| file_path_of_uri(uri))
+}
+
 /// The local path of a file:// portal URI, percent-decoded.
 pub fn file_path_of_uri(uri: &str) -> Option<std::path::PathBuf> {
     let rest = uri.strip_prefix("file://")?;
@@ -424,6 +429,41 @@ async fn run_capture_request(events: std::sync::mpsc::Sender<ShellEvent>) {
     let _ = events.send(event);
 }
 
+/// Asks the FileChooser portal for one SVG file, on a background
+/// thread like the Capture request, and waits for the user's choice:
+/// the Windows picker blocks the same way while its dialog is open.
+#[cfg(target_os = "linux")]
+pub fn pick_svg_file_blocking() -> Option<std::path::PathBuf> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let started = spawn_portal_thread(move || {
+        let picked = (|| {
+            let runtime = tokio::runtime::Runtime::new().ok()?;
+            runtime.block_on(run_pick_svg())
+        })();
+        let _ = sender.send(picked);
+    });
+    if !started {
+        return None;
+    }
+    receiver.recv().ok().flatten()
+}
+
+#[cfg(target_os = "linux")]
+async fn run_pick_svg() -> Option<std::path::PathBuf> {
+    use ashpd::desktop::file_chooser::{FileFilter, SelectedFiles};
+
+    let picked = SelectedFiles::open_file()
+        .title("Choose an SVG icon")
+        .filter(FileFilter::new("SVG images").mimetype("image/svg+xml").glob("*.svg"))
+        .send()
+        .await
+        .ok()?
+        .response()
+        .ok()?;
+    let uris: Vec<&str> = picked.uris().iter().map(|uri| uri.as_str()).collect();
+    svg_path_from_uris(&uris)
+}
+
 /// Whether a StatusNotifierWatcher owns the session bus. Goes through
 /// ashpd's re-exported zbus, so no new dependency is needed.
 #[cfg(target_os = "linux")]
@@ -603,6 +643,17 @@ mod tests {
         assert_eq!((capture.width, capture.height), (2, 1));
         assert_eq!(capture.rgba, vec![255, 0, 0, 255, 255, 0, 0, 255]);
         assert_eq!(capture_from_png(b"not an image"), None);
+    }
+
+    #[test]
+    fn the_picked_svg_is_the_first_file_uri_or_nothing() {
+        use super::svg_path_from_uris;
+        assert_eq!(
+            svg_path_from_uris(&["file:///tmp/icon.svg", "file:///tmp/other.svg"]),
+            Some(std::path::PathBuf::from("/tmp/icon.svg"))
+        );
+        assert_eq!(svg_path_from_uris(&[]), None);
+        assert_eq!(svg_path_from_uris(&["https://example.com/icon.svg"]), None);
     }
 
     #[test]

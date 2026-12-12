@@ -805,8 +805,8 @@ impl ShellPlatform for Desktop {
 
     #[cfg(target_os = "linux")]
     fn pick_svg_file(&mut self) -> Option<PathBuf> {
-        self.show_action_editor_error(&crate::linux_portal::unavailable_notice("the file picker"));
-        None
+        // The desktop's own chooser; the shell validates the SVG after.
+        crate::linux_portal::pick_svg_file_blocking()
     }
 
     #[cfg(target_os = "linux")]
