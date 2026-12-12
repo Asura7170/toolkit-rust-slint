@@ -589,6 +589,11 @@ impl Desktop {
             IconSource::File(path) => slint::Image::load_from_path(path).unwrap_or_default(),
             IconSource::AppId(_) => slint::Image::default(),
         };
+        // Bounded cache: past the cap, drop it wholesale and let the
+        // visible rows refill it instead of retaining every icon forever.
+        if self.icons.len() >= 256 {
+            self.icons.clear();
+        }
         self.icons.insert(source.clone(), image.clone());
         image
     }
@@ -1301,6 +1306,15 @@ impl ShellPlatform for Desktop {
 
     fn show_timer_alert(&mut self, message: &str) {
         self.alert.set_message(message.into());
+        // Grow with the wrapped message (about 24 chars per line at this
+        // width) so long text keeps Dismiss on screen; the .slint height
+        // cannot depend on the laid-out Text height without a binding loop.
+        let lines = message.chars().count().div_ceil(24).clamp(1, 8);
+        let scale = self.alert.window().scale_factor();
+        self.alert.window().set_size(slint::PhysicalSize::new(
+            (340.0 * scale).round() as u32,
+            ((132.0 + (lines - 1) as f32 * 26.0) * scale).round() as u32,
+        ));
         let area = primary_work_area();
         let size = self.alert.window().size();
         self.alert.window().set_position(PhysicalPosition::new(
@@ -1310,6 +1324,9 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.alert.show() {
             eprintln!("could not show the Timer alert: {error}");
         }
+        self.alert
+            .window()
+            .with_winit_window(|window| window.focus_window());
     }
 
     fn show_settings(&mut self, settings: &SettingsData) {
@@ -1373,6 +1390,9 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
         }
+        self.settings
+            .window()
+            .with_winit_window(|window| window.focus_window());
     }
 
     fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str) {
@@ -1389,6 +1409,10 @@ impl ShellPlatform for Desktop {
 
     fn show_speech_status(&mut self, text: &str) {
         self.settings.set_speech_status(text.into());
+    }
+
+    fn show_favorite_error(&mut self, text: &str) {
+        self.settings.set_favorite_error(text.into());
     }
 
     fn show_favorites(&mut self, favorites: &[Favorite]) {

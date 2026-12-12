@@ -192,6 +192,7 @@ pub trait ShellPlatform: SelectionProbe {
     fn insert_text(&mut self, text: &str) -> bool;
     /// Shows an on-screen alert when a Timer finishes.
     fn show_timer_alert(&mut self, message: &str);
+    fn show_favorite_error(&mut self, text: &str);
     fn show_settings(&mut self, settings: &settings::Settings);
     /// Replaces the Speech voice list in Settings; `selected` is a voice name.
     fn show_speech_voices(&mut self, voices: &[String], selected: Option<&str>, status: &str);
@@ -366,7 +367,7 @@ pub struct Shell<P: ShellPlatform> {
     api_key: Option<String>,
     client: Arc<dyn ChatClient>,
     credentials: Box<dyn CredentialStore>,
-    pending_ask: Option<Receiver<Result<String, LlmError>>>,
+    pending_ask: Option<PendingResult<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
     selection_mode: bool,
     loupe_standalone: bool,
@@ -377,12 +378,21 @@ pub struct Shell<P: ShellPlatform> {
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
     editor_icon: Option<ActionIcon>,
-    pending_action: Option<Receiver<Result<String, LlmError>>>,
+    pending_action: Option<PendingResult<Result<String, LlmError>>>,
     result: Option<ActionResult>,
     speaker: Arc<dyn Speaker>,
     pending_speech: Option<Receiver<Result<(), String>>>,
     pending_selection_speech: Option<Receiver<Result<(), String>>>,
-    pending_voices: Option<Receiver<Result<Vec<Voice>, String>>>,
+    pending_voices: Option<PendingResult<Result<Vec<Voice>, String>>>,
+    /// Monotonic tokens so a slow background answer cannot overwrite a newer
+    /// one (or apply after the query it answered for is gone).
+    ask_generation: u64,
+    action_generation: u64,
+    voices_generation: u64,
+    capture_ocr_generation: u64,
+    voices_fetched_for: Option<speech::ProviderKind>,
+    download_refresh_ticks: u32,
+    loupe_shown_at: Option<Point>,
     speech_voices: Vec<Voice>,
     ocr: Arc<dyn OcrEngine>,
     models: Models,
@@ -395,9 +405,17 @@ pub struct Shell<P: ShellPlatform> {
     last_clipboard_sequence: u32,
 }
 
+/// A background result tagged with the generation that launched it, so a
+/// slow older reply can be discarded instead of overwriting a newer one.
+struct PendingResult<T> {
+    generation: u64,
+    receiver: Receiver<T>,
+}
+
 struct PendingCaptureOcr {
     capture: Capture,
     mode: CaptureOcrMode,
+    generation: u64,
     receiver: Receiver<Result<String, String>>,
 }
 
@@ -540,6 +558,13 @@ impl<P: ShellPlatform> Shell<P> {
             lists,
             suppress_clipboard_through: 0,
             last_clipboard_sequence: 0,
+            ask_generation: 0,
+            action_generation: 0,
+            voices_generation: 0,
+            capture_ocr_generation: 0,
+            voices_fetched_for: None,
+            download_refresh_ticks: 0,
+            loupe_shown_at: None,
         }
     }
 
@@ -645,12 +670,14 @@ impl<P: ShellPlatform> Shell<P> {
                 self.platform.show_settings(&self.settings);
                 self.show_favorites();
                 self.platform.show_actions(&self.actions);
-                self.request_speech_voices();
+                self.request_speech_voices(false);
                 self.show_ocr_models("");
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
                 self.query = text;
+                // An answer for the previous query must not replace these rows.
+                self.ask_generation = self.ask_generation.wrapping_add(1);
                 self.last_query = self.query.trim().to_string();
                 self.display_current();
             }
@@ -684,7 +711,11 @@ impl<P: ShellPlatform> Shell<P> {
                             }
                         }
                         RowAction::StartTimer(seconds) => {
-                            self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
+                            if let Some(countdown) =
+                                crate::timer::Countdown::new(Instant::now(), *seconds)
+                            {
+                                self.timer = Some(countdown);
+                            }
                         }
                         RowAction::PickColor => self.start_color_picker(),
                         RowAction::RecopyClipboard(index) => self.recopy_clipboard(*index),
@@ -800,6 +831,8 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::FavoriteAdded { name, target } => {
                 let (name, target) = (name.trim(), target.trim());
                 if name.is_empty() || target.is_empty() {
+                    self.platform
+                        .show_favorite_error("Enter a name and a target first.");
                     return;
                 }
                 let target = if target.starts_with("http://") || target.starts_with("https://") {
@@ -812,7 +845,11 @@ impl<P: ShellPlatform> Shell<P> {
                     target,
                 });
                 if added {
+                    self.platform.show_favorite_error("");
                     self.favorites_changed();
+                } else {
+                    self.platform
+                        .show_favorite_error("A Favorite with that name or target already exists.");
                 }
             }
             ShellEvent::FavoriteRemoved(index) => {
@@ -940,7 +977,7 @@ impl<P: ShellPlatform> Shell<P> {
                 if provider != self.settings.speech.provider {
                     self.settings.speech.provider = provider;
                     self.save_settings();
-                    self.request_speech_voices();
+                    self.request_speech_voices(false);
                 }
             }
             ShellEvent::SpeechVoiceSelected(index) => {
@@ -950,7 +987,7 @@ impl<P: ShellPlatform> Shell<P> {
                     self.save_settings();
                 }
             }
-            ShellEvent::SpeechVoicesRequested => self.request_speech_voices(),
+            ShellEvent::SpeechVoicesRequested => self.request_speech_voices(true),
             ShellEvent::SpeechFinished(result) => {
                 let status = match result {
                     Ok(()) => "Finished reading aloud.".to_string(),
@@ -981,9 +1018,18 @@ impl<P: ShellPlatform> Shell<P> {
             }
             ShellEvent::Tick => {
                 self.poll_foreground();
-                if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
-                {
-                    self.display_current();
+                // Tick arrives once a second; rescanning Downloads on every
+                // Tick is wasted IO while the Bar sits open. Opening the Bar
+                // already refreshes, so every 5 s is plenty here.
+                self.download_refresh_ticks += 1;
+                if self.download_refresh_ticks >= 5 {
+                    self.download_refresh_ticks = 0;
+                    if self.platform.bar_visible()
+                        && self.query.is_empty()
+                        && self.refresh_downloads()
+                    {
+                        self.display_current();
+                    }
                 }
             }
             ShellEvent::Quit => self.platform.quit(),
@@ -1069,8 +1115,10 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     fn query_in_lists_mode(&self) -> bool {
+        // Mode detection only: routing the whole query here would rerun every
+        // provider just to learn which mode is active.
         matches!(
-            self.router.route(&self.query).mode,
+            self.router.active_mode(&self.query).map(|(mode, _)| mode),
             Some(routing::Mode::Clipboard | routing::Mode::Capture)
         )
     }
@@ -1126,6 +1174,10 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     fn listen_to_selection(&mut self, text: String) {
+        if self.pending_selection_speech.is_some() {
+            self.platform.set_result_status("Already reading aloud.");
+            return;
+        }
         if text.trim().is_empty() {
             self.platform
                 .set_result_status("There is no text to read aloud.");
@@ -1154,6 +1206,10 @@ impl<P: ShellPlatform> Shell<P> {
 
         let speaker = Arc::clone(&self.speaker);
         let settings = self.settings.speech.clone();
+        if self.pending_speech.is_some() {
+            self.platform.set_result_status("Already reading aloud.");
+            return;
+        }
         self.platform.set_result_status("Reading aloud...");
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1164,17 +1220,40 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Loads the active provider's voices off the UI thread; the online list
     /// needs the network, so the last list is cached by the provider.
-    fn request_speech_voices(&mut self) {
+    fn request_speech_voices(&mut self, force: bool) {
+        let provider = self.settings.speech.provider;
+        if !force && self.voices_fetched_for == Some(provider) && !self.speech_voices.is_empty() {
+            // This provider's voices are already loaded: repopulate the
+            // reopened Settings form from the cache, not a thread per open.
+            let selected_id = self.settings.speech.voice_for(provider).to_string();
+            let names: Vec<String> = self
+                .speech_voices
+                .iter()
+                .map(|voice| voice.name.clone())
+                .collect();
+            let selected = self
+                .speech_voices
+                .iter()
+                .find(|voice| voice.id == selected_id)
+                .map(|voice| voice.name.clone());
+            self.platform
+                .show_speech_voices(&names, selected.as_deref(), "");
+            return;
+        }
         let settings = self.settings.speech.clone();
-        let provider = settings.provider;
         let speaker = Arc::clone(&self.speaker);
         self.platform.show_speech_status("Loading voices...");
 
+        self.voices_generation = self.voices_generation.wrapping_add(1);
+        let generation = self.voices_generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(speaker.voices(&settings, provider));
         });
-        self.pending_voices = Some(receiver);
+        self.pending_voices = Some(PendingResult {
+            generation,
+            receiver,
+        });
     }
 
     fn show_speech_voices(&mut self, result: Result<Vec<Voice>, String>) {
@@ -1188,6 +1267,7 @@ impl<P: ShellPlatform> Shell<P> {
                     .map(|voice| voice.name.clone());
                 let names: Vec<String> = voices.iter().map(|voice| voice.name.clone()).collect();
                 self.speech_voices = voices;
+                self.voices_fetched_for = Some(provider);
                 self.platform
                     .show_speech_voices(&names, selected.as_deref(), "");
             }
@@ -1212,10 +1292,14 @@ impl<P: ShellPlatform> Shell<P> {
         if self.platform.take_sequence_fired() {
             self.handle(ShellEvent::DoubleChordHotkey);
         }
-        if let Some(receiver) = self.pending_ask.take() {
-            match receiver.try_recv() {
-                Ok(result) => self.handle(ShellEvent::AiAnswered(result)),
-                Err(TryRecvError::Empty) => self.pending_ask = Some(receiver),
+        if let Some(pending) = self.pending_ask.take() {
+            match pending.receiver.try_recv() {
+                Ok(result) => {
+                    if pending.generation == self.ask_generation {
+                        self.handle(ShellEvent::AiAnswered(result));
+                    }
+                }
+                Err(TryRecvError::Empty) => self.pending_ask = Some(pending),
                 Err(TryRecvError::Disconnected) => {}
             }
         }
@@ -1226,10 +1310,14 @@ impl<P: ShellPlatform> Shell<P> {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
-        if let Some(receiver) = self.pending_action.take() {
-            match receiver.try_recv() {
-                Ok(result) => self.handle(ShellEvent::ActionAnswered(result)),
-                Err(TryRecvError::Empty) => self.pending_action = Some(receiver),
+        if let Some(pending) = self.pending_action.take() {
+            match pending.receiver.try_recv() {
+                Ok(result) => {
+                    if pending.generation == self.action_generation {
+                        self.handle(ShellEvent::ActionAnswered(result));
+                    }
+                }
+                Err(TryRecvError::Empty) => self.pending_action = Some(pending),
                 Err(TryRecvError::Disconnected) => {}
             }
         }
@@ -1247,10 +1335,14 @@ impl<P: ShellPlatform> Shell<P> {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
-        if let Some(receiver) = self.pending_voices.take() {
-            match receiver.try_recv() {
-                Ok(result) => self.handle(ShellEvent::SpeechVoicesLoaded(result)),
-                Err(TryRecvError::Empty) => self.pending_voices = Some(receiver),
+        if let Some(pending) = self.pending_voices.take() {
+            match pending.receiver.try_recv() {
+                Ok(result) => {
+                    if pending.generation == self.voices_generation {
+                        self.handle(ShellEvent::SpeechVoicesLoaded(result));
+                    }
+                }
+                Err(TryRecvError::Empty) => self.pending_voices = Some(pending),
                 Err(TryRecvError::Disconnected) => {}
             }
         }
@@ -1526,18 +1618,35 @@ impl<P: ShellPlatform> Shell<P> {
     /// Keeps the Loupe in step with the cursor once per poll. In Selection
     /// mode the text probe runs only when the cursor moved, because UI
     /// Automation is slower than the 25 ms event-loop tick.
+    /// True when the cursor moved far enough from the last Loupe shown to
+    /// warrant recapturing; the 25 ms poll otherwise re-BitBlts in place.
+    fn loupe_should_show(&mut self, point: Point) -> bool {
+        let moved = match self.loupe_shown_at {
+            None => true,
+            Some(last) => (last.x - point.x).abs() + (last.y - point.y).abs() >= 2,
+        };
+        if moved {
+            self.loupe_shown_at = Some(point);
+        }
+        moved
+    }
+
     fn refresh_loupe(&mut self) {
         if self.color_picker {
             if self.platform.escape_pressed() {
                 self.stop_color_picker();
+                self.loupe_shown_at = None;
             } else if let Some(point) = self.platform.take_pick_click() {
                 if let Some(pixel) = self.platform.pick_pixel(point) {
                     self.platform.copy_text(&loupe::hex(pixel));
                 }
                 self.stop_color_picker();
+                self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                self.platform.show_loupe(point, true);
+                if self.loupe_should_show(point) {
+                    self.platform.show_loupe(point, true);
+                }
             }
             return;
         }
@@ -1545,9 +1654,12 @@ impl<P: ShellPlatform> Shell<P> {
         if self.loupe_standalone {
             if self.platform.escape_pressed() {
                 self.set_standalone_loupe(false);
+                self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                self.platform.show_loupe(point, false);
+                if self.loupe_should_show(point) {
+                    self.platform.show_loupe(point, false);
+                }
             }
             return;
         }
@@ -1570,6 +1682,7 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         }
 
+        self.loupe_shown_at = None;
         self.platform.hide_loupe();
     }
 
@@ -1583,6 +1696,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_popup();
 
         if action.kind == ActionKind::Listen {
+            self.action_generation = self.action_generation.wrapping_add(1);
             self.inflight = None;
             self.listen_to_selection(selection.text);
             return;
@@ -1609,11 +1723,16 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform
             .show_result("Waiting for the endpoint...", false);
 
+        self.action_generation = self.action_generation.wrapping_add(1);
+        let generation = self.action_generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(client.chat(&config, &key, &prompt));
         });
-        self.pending_action = Some(receiver);
+        self.pending_action = Some(PendingResult {
+            generation,
+            receiver,
+        });
     }
 
     fn show_action_result(&mut self, result: Result<String, LlmError>) {
@@ -1704,6 +1823,7 @@ impl<P: ShellPlatform> Shell<P> {
         let Some(capture) = self.pending_capture.take() else {
             return;
         };
+        self.action_generation = self.action_generation.wrapping_add(1);
         self.platform.hide_popup();
         match index {
             0 => self.start_capture_ocr(capture, CaptureOcrMode::Ocr),
@@ -1781,6 +1901,8 @@ impl<P: ShellPlatform> Shell<P> {
             );
         }
 
+        self.capture_ocr_generation = self.capture_ocr_generation.wrapping_add(1);
+        let generation = self.capture_ocr_generation;
         let job_capture = capture.clone();
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
@@ -1802,6 +1924,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.pending_capture_ocr = Some(PendingCaptureOcr {
             capture: job_capture,
             mode,
+            generation,
             receiver,
         });
     }
@@ -1809,7 +1932,15 @@ impl<P: ShellPlatform> Shell<P> {
     /// Completes the background OCR: the result window for OCR and Translate,
     /// speech for Listen, and the existing notice path when either fails.
     fn capture_ocr_finished(&mut self, pending: PendingCaptureOcr, result: Result<String, String>) {
-        let PendingCaptureOcr { capture, mode, .. } = pending;
+        let PendingCaptureOcr {
+            capture,
+            mode,
+            generation,
+            ..
+        } = pending;
+        if generation != self.capture_ocr_generation {
+            return;
+        }
         match result {
             Ok(text) => {
                 let trimmed = text.trim().to_string();
@@ -1879,11 +2010,16 @@ impl<P: ShellPlatform> Shell<P> {
         )];
         self.platform.display_results(&self.rows, 0);
 
+        self.ask_generation = self.ask_generation.wrapping_add(1);
+        let generation = self.ask_generation;
         let (sender, receiver) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(client.chat(&config, &key, &question));
         });
-        self.pending_ask = Some(receiver);
+        self.pending_ask = Some(PendingResult {
+            generation,
+            receiver,
+        });
     }
 
     fn test_llm(&mut self) {

@@ -396,7 +396,7 @@ impl Router {
         }
     }
 
-    fn active_mode<'q>(&self, query: &'q str) -> Option<(Mode, &'q str)> {
+    pub(crate) fn active_mode<'q>(&self, query: &'q str) -> Option<(Mode, &'q str)> {
         [
             (Mode::Calculator, self.keywords.calculator.as_str()),
             (Mode::Emoji, self.keywords.emoji.as_str()),

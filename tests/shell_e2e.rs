@@ -27,6 +27,7 @@ struct FakePlatform {
     speech_voices: Vec<String>,
     speech_selected: Option<String>,
     speech_status: String,
+    favorite_error: String,
     work_area: WorkArea,
     hotkey_error: Option<String>,
     hotkey_registered: bool,
@@ -106,6 +107,7 @@ impl FakePlatform {
             settings_visible: false,
             settings_shown: None,
             llm_status: Vec::new(),
+            favorite_error: String::new(),
             speech_voices: Vec::new(),
             speech_selected: None,
             speech_status: String::new(),
@@ -411,6 +413,10 @@ impl ShellPlatform for FakePlatform {
     fn show_settings(&mut self, settings: &Settings) {
         self.settings_shown = Some(settings.clone());
         self.settings_visible = true;
+    }
+
+    fn show_favorite_error(&mut self, text: &str) {
+        self.favorite_error = text.to_string();
     }
 
     fn show_favorites(&mut self, favorites: &[Favorite]) {
