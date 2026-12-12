@@ -388,7 +388,7 @@ fn with_uia<R>(run: impl FnOnce(&IUIAutomation) -> R) -> Option<R> {
         if slot.is_none() {
             *slot = create_uia();
         }
-        slot.as_ref().map(|uia| run(uia))
+        slot.as_ref().map(run)
     })
 }
 
@@ -570,7 +570,7 @@ unsafe fn safe_array_f64(array: *mut SAFEARRAY) -> Vec<f64> {
 /// The end of a selection from its rectangle quadruples (x, y, width,
 /// height per line): the bottom-right corner of the last one.
 fn selection_end(rects: &[f64]) -> Option<Point> {
-    let quad = rects.chunks_exact(4).last()?;
+    let quad = rects.as_chunks::<4>().0.last()?;
     Some(Point {
         x: (quad[0] + quad[2]).round() as i32,
         y: (quad[1] + quad[3]).round() as i32,
