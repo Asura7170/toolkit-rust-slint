@@ -2,12 +2,18 @@ slint::include_modules!();
 
 pub mod calculator;
 pub mod desktop;
+pub mod library;
+pub mod programs;
 pub mod routing;
 pub mod settings;
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use routing::{Router, Row, RowAction};
+use library::{Favorites, Library, LibraryItem};
+use routing::{LaunchTarget, Router, Row, RowAction};
 use settings::Keywords;
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
@@ -44,6 +50,16 @@ pub trait ShellPlatform {
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
+    /// Rescans the platform program inventory; the Bar calls it on every open.
+    fn refresh_programs(&mut self) -> Vec<programs::Program>;
+    /// The current files in the Downloads folder, partial artifacts included.
+    fn download_candidates(&mut self) -> Vec<library::DownloadCandidate>;
+    /// Opens a program, file or website through the shell.
+    fn open_item(&mut self, target: &LaunchTarget);
+    /// The process behind the current foreground window, when Windows exposes it.
+    fn foreground_app(&mut self) -> Option<PathBuf>;
+    /// Clears the text in the Bar after an item opens.
+    fn clear_query(&mut self);
     fn quit(&mut self);
 }
 
@@ -64,6 +80,8 @@ pub enum ShellEvent {
     Activate(usize),
     /// A keyword was edited in Settings.
     KeywordsChanged(Keywords),
+    /// The resident tick: foreground-window tracking and download refreshes.
+    Tick,
     /// Quit was requested from the tray.
     Quit,
 }
@@ -72,9 +90,12 @@ pub enum ShellEvent {
 pub struct Shell<P: ShellPlatform> {
     platform: P,
     router: Router,
+    library: Rc<RefCell<Library>>,
     settings: settings::Settings,
     settings_path: Option<PathBuf>,
     rows: Vec<Row>,
+    query: String,
+    last_foreground: Option<PathBuf>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -90,13 +111,21 @@ impl<P: ShellPlatform> Shell<P> {
         if let Err(error) = platform.register_hotkey() {
             eprintln!("the Alt+Space hotkey is unavailable: {error}");
         }
-        let router = Router::new(settings.keywords.clone());
+        let favorites = settings_path
+            .as_deref()
+            .map(|path| Favorites::load(&favorites_path(path)))
+            .unwrap_or_default();
+        let library = Rc::new(RefCell::new(Library::new(favorites)));
+        let router = Router::with_library(settings.keywords.clone(), library.clone());
         Self {
             platform,
             router,
+            library,
             settings,
             settings_path,
             rows: Vec::new(),
+            query: String::new(),
+            last_foreground: None,
         }
     }
 
@@ -106,10 +135,15 @@ impl<P: ShellPlatform> Shell<P> {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 } else {
+                    self.query.clear();
+                    self.platform.clear_query();
                     self.platform.show_bar();
                     let (width, _) = self.platform.bar_size();
                     let position = top_center_position(self.platform.work_area(), width);
                     self.platform.move_bar(position);
+                    self.refresh_programs();
+                    self.refresh_downloads();
+                    self.display_current();
                 }
             }
             ShellEvent::Escape | ShellEvent::FocusLost => {
@@ -125,16 +159,30 @@ impl<P: ShellPlatform> Shell<P> {
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
-                let routed = self.router.route(&text);
-                self.rows = routed.rows;
-                self.platform.display_results(&self.rows, routed.selected);
+                self.query = text;
+                self.display_current();
             }
             ShellEvent::Activate(index) => {
-                if let Some(row) = self.rows.get(index) {
-                    match &row.action {
-                        RowAction::Copy(text) => self.platform.copy_text(text),
-                        RowAction::Stub => {}
+                let Some(row) = self.rows.get(index) else {
+                    return;
+                };
+                match &row.action {
+                    RowAction::Copy(text) => self.platform.copy_text(text),
+                    RowAction::Open(target) => {
+                        let item = LibraryItem {
+                            kind: row.kind,
+                            title: row.title.clone(),
+                            subtitle: row.subtitle.clone(),
+                            target: target.clone(),
+                            icon: row.icon.clone(),
+                        };
+                        self.library.borrow_mut().record(item);
+                        self.platform.open_item(target);
+                        self.platform.hide_bar();
+                        self.query.clear();
+                        self.platform.clear_query();
                     }
+                    RowAction::Stub => {}
                 }
             }
             ShellEvent::KeywordsChanged(keywords) => {
@@ -150,8 +198,45 @@ impl<P: ShellPlatform> Shell<P> {
                     }
                 }
             }
+            ShellEvent::Tick => {
+                self.poll_foreground();
+                if self.platform.bar_visible() && self.query.is_empty() && self.refresh_downloads()
+                {
+                    self.display_current();
+                }
+            }
             ShellEvent::Quit => self.platform.quit(),
         }
+    }
+
+    fn refresh_programs(&mut self) {
+        let programs = self.platform.refresh_programs();
+        self.library.borrow_mut().set_programs(programs);
+    }
+
+    /// Returns whether new downloads were recorded.
+    fn refresh_downloads(&mut self) -> bool {
+        let candidates = self.platform.download_candidates();
+        self.library
+            .borrow_mut()
+            .refresh_downloads(candidates, unix_millis())
+    }
+
+    fn poll_foreground(&mut self) {
+        let Some(path) = self.platform.foreground_app() else {
+            return;
+        };
+        if self.last_foreground.as_deref() == Some(path.as_path()) {
+            return;
+        }
+        self.library.borrow_mut().record_foreground(&path);
+        self.last_foreground = Some(path);
+    }
+
+    fn display_current(&mut self) {
+        let routed = self.router.route(&self.query);
+        self.rows = routed.rows;
+        self.platform.display_results(&self.rows, routed.selected);
     }
 
     pub fn bar_visible(&self) -> bool {
@@ -166,7 +251,22 @@ impl<P: ShellPlatform> Shell<P> {
         &self.platform
     }
 
+    pub fn platform_mut(&mut self) -> &mut P {
+        &mut self.platform
+    }
+
     pub fn settings(&self) -> &settings::Settings {
         &self.settings
     }
+}
+
+fn favorites_path(settings_path: &Path) -> PathBuf {
+    settings_path.with_file_name("favorites.tsv")
+}
+
+fn unix_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
 }
