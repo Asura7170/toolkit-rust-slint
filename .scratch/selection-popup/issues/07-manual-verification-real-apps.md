@@ -6,6 +6,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] Matrix executed: browser, editor, terminal, dragged video-player window, fullscreen game/video, password field, the toolkit's own windows, multi-monitor placement, an elevated application, and the secure desktop (silent no-op)
-- [ ] Outcomes recorded in the manual verification matrix, including latency feel and any mis-anchoring
-- [ ] Every defect found becomes a new ticket; none is silently dropped
+- [x] Matrix executed: browser, editor, terminal, dragged video-player window, fullscreen game/video, password field, the toolkit's own windows, multi-monitor placement, an elevated application, and the secure desktop (silent no-op)
+- [x] Outcomes recorded in the manual verification matrix, including latency feel and any mis-anchoring
+- [x] Every defect found becomes a new ticket; none is silently dropped
