@@ -6,6 +6,6 @@
 
 **Status:** ready-for-agent
 
-- [ ] No dark padding frame and no crosshair lines in any mode; 1px light-gray border with rounded corners
-- [ ] Picker readout chip sits at the bottom edge, refreshes on 1px moves, and clicking still copies the exact center pixel
-- [ ] Compile-checks clean and screenshots of the three states (selection drag, standalone, picker) reviewed
+- [x] No dark padding frame and no crosshair lines in any mode; 1px light-gray border with rounded corners
+- [x] Picker readout chip sits at the bottom edge, refreshes on 1px moves, and clicking still copies the exact center pixel
+- [x] Compile-checks clean and screenshots of the three states (selection drag, standalone, picker) reviewed

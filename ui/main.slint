@@ -2173,64 +2173,49 @@ export component Tray inherits SystemTrayIcon {
 
 export component Loupe inherits Window {
     title: "Loupe";
-    width: 147px;
-    height: 147px;
+    width: 125px;
+    height: 125px;
     no-frame: true;
     always-on-top: true;
-    background: #15171c;
+    background: transparent;
 
     in property <image> frame;
     in property <string> readout;
     in property <bool> readout-visible;
 
-    VerticalLayout {
-        padding: 12px;
+    Rectangle {
+        border-radius: 8px;
+        border-width: 1px;
+        border-color: #d3d7de;
+        clip: true;
 
-        Rectangle {
+        Image {
+            x: 1px;
+            y: 1px;
             width: 123px;
             height: 123px;
+            source: root.frame;
+            image-fit: fill;
+        }
 
-            Image {
-                source: root.frame;
-                width: 100%;
-                height: 100%;
-                image-fit: fill;
-            }
+        if root.readout-visible : Rectangle {
+            x: 1px;
+            y: 100px;
+            width: 123px;
+            height: 24px;
+            background: #15171c;
+        }
 
-            // The crosshair marks the pixel the readout and the pick sample.
-            Rectangle {
-                x: 61px;
-                y: 0;
-                width: 1px;
-                height: 123px;
-                background: #66ffffff;
-            }
-
-            Rectangle {
-                x: 0;
-                y: 61px;
-                width: 123px;
-                height: 1px;
-                background: #66ffffff;
-            }
-
-            if root.readout-visible : Rectangle {
-                y: 99px;
-                width: 123px;
-                height: 24px;
-                background: #15171c;
-            }
-
-            if root.readout-visible : Text {
-                y: 99px;
-                width: 123px;
-                height: 24px;
-                text: root.readout;
-                color: #ffffff;
-                font-size: 14px;
-                horizontal-alignment: center;
-                vertical-alignment: center;
-            }
+        if root.readout-visible : Text {
+            x: 1px;
+            y: 100px;
+            width: 123px;
+            height: 24px;
+            text: root.readout;
+            color: #ffffff;
+            font-size: 14px;
+            horizontal-alignment: center;
+            vertical-alignment: center;
         }
     }
 }
