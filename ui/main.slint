@@ -417,6 +417,7 @@ export component Settings inherits Window {
     in-out property <bool> autostart-enabled: true;
     in-out property <bool> sequence-enabled: true;
     in-out property <float> sequence-window: 300;
+    in-out property <bool> auto-popup-enabled: true;
     in-out property <string> ocr-active: "small (bundled)";
     in-out property <bool> ocr-tiny-available: false;
     in-out property <bool> ocr-medium-available: false;
@@ -440,6 +441,7 @@ export component Settings inherits Window {
     callback ocr-model-chosen(string);
     callback ocr-download-requested(string);
     callback sequences-edited(bool, int);
+    callback auto-popup-edited(bool);
     callback autostart-edited(bool);
     callback caps-edited(string, string);
     callback llm-saved(LlmSetup);
@@ -923,6 +925,14 @@ export component Settings inherits Window {
                         }
                     }
                     }
+                }
+            }
+
+            CheckBox {
+                text: "Show the Popup automatically when a selection ends";
+                checked <=> root.auto-popup-enabled;
+                toggled => {
+                    root.auto-popup-edited(root.auto-popup-enabled);
                 }
             }
 

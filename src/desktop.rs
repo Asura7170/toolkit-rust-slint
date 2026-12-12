@@ -85,7 +85,9 @@ use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 #[cfg(windows)]
 use crate::selection::Target;
-use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, UiaRead};
+use crate::selection::{
+    ClipboardPayload, CurrentSelection, Point, SelectionProbe, Surface, UiaRead,
+};
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 #[cfg(windows)]
 use crate::win_double_chord::SequenceHook;
@@ -372,6 +374,11 @@ impl Desktop {
             .on_sequences_edited(move |enabled, window_ms| {
                 dispatch(&weak, ShellEvent::SequencesChanged { enabled, window_ms });
             });
+
+        let weak = shell.clone();
+        self.settings.on_auto_popup_edited(move |enabled| {
+            dispatch(&weak, ShellEvent::AutoPopupChanged(enabled));
+        });
 
         let weak = shell.clone();
         self.settings.on_autostart_edited(move |enabled| {
@@ -947,6 +954,11 @@ impl ShellPlatform for Desktop {
         self.selection.set_mode(active);
     }
 
+    #[cfg(windows)]
+    fn set_auto_popup_watch(&mut self, active: bool) {
+        self.selection.set_watch(active);
+    }
+
     fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point) {
         let entries: Vec<PopupEntry> = entries
             .iter()
@@ -1375,6 +1387,8 @@ impl ShellPlatform for Desktop {
             .set_sequence_enabled(settings.sequences.enabled);
         self.settings
             .set_sequence_window(f32::from(settings.sequences.window_ms));
+        self.settings
+            .set_auto_popup_enabled(settings.auto_popup_enabled);
         self.settings
             .set_ocr_active(settings.ocr_model.label().into());
         self.settings.set_ocr_status("".into());
@@ -2104,6 +2118,10 @@ fn code_for(key: &str) -> Option<Code> {
 impl SelectionProbe for Desktop {
     fn uia_selection(&self, point: Point) -> UiaRead {
         self.selection.uia_selection(point)
+    }
+
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        self.selection.current_selection()
     }
 
     fn classic_selection(&self, point: Point) -> Option<String> {

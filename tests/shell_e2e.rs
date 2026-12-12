@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -9,7 +10,9 @@ use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use toolkit::ocr::{Models, OcrEngine, OcrError, OcrModel};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
-use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
+use toolkit::selection::{
+    ClipboardPayload, CurrentSelection, Point, SelectionProbe, Surface, Target, UiaRead,
+};
 use toolkit::settings::{Keywords, Settings};
 use toolkit::speech::{ProviderKind, Speaker, SpeechBackend, SpeechEngine, SpeechSettings, Voice};
 use toolkit::{
@@ -97,6 +100,9 @@ struct FakePlatform {
     autostart_calls: Vec<bool>,
     autostart_error: Option<String>,
     autostart: Option<bool>,
+    current: Option<CurrentSelection>,
+    current_calls: Cell<usize>,
+    auto_watch: Vec<bool>,
 }
 
 impl FakePlatform {
@@ -186,6 +192,9 @@ impl FakePlatform {
             autostart_calls: Vec::new(),
             autostart_error: None,
             autostart: None,
+            current: None,
+            current_calls: Cell::new(0),
+            auto_watch: Vec::new(),
         }
     }
 
@@ -243,6 +252,10 @@ impl ShellPlatform for FakePlatform {
 
     fn take_sequence_fired(&mut self) -> bool {
         std::mem::take(&mut self.sequence_fired)
+    }
+
+    fn set_auto_popup_watch(&mut self, active: bool) {
+        self.auto_watch.push(active);
     }
 
     fn set_selection_mode(&mut self, active: bool) {
@@ -511,6 +524,11 @@ impl ShellPlatform for FakePlatform {
 impl SelectionProbe for FakePlatform {
     fn uia_selection(&self, _point: Point) -> UiaRead {
         self.uia.clone()
+    }
+
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        self.current_calls.set(self.current_calls.get() + 1);
+        self.current.clone()
     }
 
     fn classic_selection(&self, _point: Point) -> Option<String> {
@@ -1421,6 +1439,167 @@ fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
         "UI Automation needed no copy"
     );
     assert!(!shell.selection_mode(), "one drag ends Selection mode");
+}
+
+#[test]
+fn automatic_popup_opens_on_mouse_release_at_the_selection_end_without_a_copy() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    platform.target = Some(Target(7));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+
+    shell.poll();
+
+    assert!(shell.platform().popup_visible, "the Popup opens on release");
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 320, y: 260 }),
+        "anchored at the bottom-right of the selection end"
+    );
+    assert_eq!(shell.platform().current_calls.get(), 1);
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "detection never simulates a copy"
+    );
+}
+
+#[test]
+fn automatic_popup_never_appears_mid_drag() {
+    let mut platform = FakePlatform::new();
+    platform.dragging = true;
+    platform.current = Some(CurrentSelection {
+        text: "still dragging".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "never while the button is held"
+    );
+    assert_eq!(shell.platform().current_calls.get(), 0, "no read mid-drag");
+}
+
+#[test]
+fn automatic_popup_never_appears_for_an_empty_selection() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "  ".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "an empty caret raises nothing"
+    );
+}
+
+#[test]
+fn automatic_popup_falls_back_to_the_release_point_without_a_selection_end() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "no rectangle here".to_string(),
+        end: None,
+        password: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 300, y: 240 }),
+        "the cursor is the fallback anchor"
+    );
+}
+
+#[test]
+fn automatic_popup_never_appears_in_a_password_field() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "hunter2".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: true,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn the_master_toggle_defaults_on_and_suppresses_the_automatic_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    let mut shell = Shell::new(platform);
+    assert!(shell.settings().auto_popup_enabled, "on by default");
+    assert_eq!(shell.platform().auto_watch, [true], "watching from startup");
+
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+    assert!(!shell.settings().auto_popup_enabled);
+    assert_eq!(shell.platform().auto_watch, [true, false]);
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "off suppresses the Popup");
+
+    shell.handle(ShellEvent::AutoPopupChanged(true));
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "back on raises it again");
+}
+
+#[test]
+fn automatic_popup_stays_silent_while_the_color_picker_runs() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+    });
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+    assert!(shell.platform().picker, "the color picker is armed");
+
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "no Popup over the picker");
+
+    shell.platform_mut().click = Some(Point { x: 700, y: 420 });
+    shell.poll();
+    assert!(!shell.platform().picker, "the click ends the picker");
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "the picker click never replays as a selection"
+    );
 }
 
 #[test]

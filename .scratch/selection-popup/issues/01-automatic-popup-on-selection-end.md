@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] Finishing a mouse selection in a real application shows the Popup within about 150 ms of button release, anchored at the selection end
-- [ ] The Popup never appears while the mouse button is held or mid-drag, and never for an empty selection
-- [ ] The master toggle defaults to on and suppresses the Popup when off
-- [ ] Covered by fake-platform tests for appearance, anchoring and the toggle, plus a manual check in a browser and an editor
+- [x] Finishing a mouse selection in a real application shows the Popup within about 150 ms of button release, anchored at the selection end
+- [x] The Popup never appears while the mouse button is held or mid-drag, and never for an empty selection
+- [x] The master toggle defaults to on and suppresses the Popup when off
+- [x] Covered by fake-platform tests for appearance, anchoring and the toggle, plus a manual check in a browser and an editor
