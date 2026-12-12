@@ -6,7 +6,7 @@
 
 **Status:** ready-for-agent
 
-- [ ] A keyboard selection raises the Popup after the settle interval; a double-clicked word raises it immediately
-- [ ] No Popup inside the toolkit's own windows or in password fields
-- [ ] A new selection re-anchors an open Popup without closing or flickering
+- [x] A keyboard selection raises the Popup after the settle interval; a double-clicked word raises it immediately
+- [x] No Popup inside the toolkit's own windows or in password fields
+- [x] A new selection re-anchors an open Popup without closing or flickering
 - [ ] Covered by fake-platform tests, plus a manual check in a password field and while typing in the Bar

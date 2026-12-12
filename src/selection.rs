@@ -93,6 +93,8 @@ pub struct CurrentSelection {
     pub text: String,
     pub end: Option<Point>,
     pub password: bool,
+    /// True when the selection lives in one of the toolkit's own windows.
+    pub own_window: bool,
 }
 
 /// The raw platform operations the selection pipeline needs. The real
@@ -126,6 +128,11 @@ pub trait SelectionProbe {
 
     /// One finished mouse drag in Selection mode, if any.
     fn take_selection_release(&mut self) -> Option<Point> {
+        None
+    }
+    /// One finished double-click, if any: a double-clicked word raises
+    /// the automatic Popup at once, without the keyboard settle.
+    fn take_double_click(&mut self) -> Option<Point> {
         None
     }
     fn escape_pressed(&self) -> bool {

@@ -6,7 +6,7 @@
 //! simulated Ctrl+C whose prior Clipboard text or image is put back.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use arboard::{Clipboard, ImageData};
@@ -20,8 +20,8 @@ use windows::Win32::System::Ole::{
     SafeArrayUnaccessData,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange,
-    UIA_TextPatternId,
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationTextPattern,
+    IUIAutomationTextRange, UIA_TextPatternId,
 };
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
@@ -29,13 +29,14 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Ole::{CF_DIB, CF_HDROP, CF_UNICODETEXT};
+use windows_sys::Win32::System::SystemInformation::GetTickCount64;
 use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::Controls::EM_GETSEL;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, VK_C,
-    VK_CONTROL, VK_ESCAPE,
+    GetAsyncKeyState, GetDoubleClickTime, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT,
+    KEYEVENTF_KEYUP, VK_C, VK_CONTROL, VK_ESCAPE,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GetAncestor, GetClassNameW, GetCursorPos, GetForegroundWindow,
@@ -82,6 +83,11 @@ static DOWN_Y: AtomicI32 = AtomicI32::new(0);
 static RELEASED: AtomicBool = AtomicBool::new(false);
 static RELEASE_X: AtomicI32 = AtomicI32::new(0);
 static RELEASE_Y: AtomicI32 = AtomicI32::new(0);
+static DOUBLE_CLICKED: AtomicBool = AtomicBool::new(false);
+static DOUBLE_X: AtomicI32 = AtomicI32::new(0);
+static DOUBLE_Y: AtomicI32 = AtomicI32::new(0);
+static DOUBLE_DOWN: AtomicBool = AtomicBool::new(false);
+static LAST_DOWN_TICK: AtomicU64 = AtomicU64::new(0);
 static PICKER: AtomicBool = AtomicBool::new(false);
 static PICKED: AtomicBool = AtomicBool::new(false);
 static PICK_X: AtomicI32 = AtomicI32::new(0);
@@ -122,6 +128,7 @@ impl WindowsSelection {
         if !active {
             DRAGGING.store(false, Ordering::Release);
             RELEASED.store(false, Ordering::Release);
+            DOUBLE_CLICKED.store(false, Ordering::Release);
         }
         self.sync_hook();
     }
@@ -144,6 +151,17 @@ impl WindowsSelection {
         with_uia(|uia| unsafe { focused_probe(uia) }).flatten()
     }
 
+    pub fn take_double_click(&mut self) -> Option<Point> {
+        if DOUBLE_CLICKED.swap(false, Ordering::AcqRel) {
+            Some(Point {
+                x: DOUBLE_X.load(Ordering::Acquire),
+                y: DOUBLE_Y.load(Ordering::Acquire),
+            })
+        } else {
+            None
+        }
+    }
+
     pub fn take_pick_click(&mut self) -> Option<Point> {
         if PICKED.swap(false, Ordering::AcqRel) {
             Some(Point {
@@ -163,6 +181,7 @@ impl WindowsSelection {
             }
             DRAGGING.store(false, Ordering::Release);
             RELEASED.store(false, Ordering::Release);
+            DOUBLE_CLICKED.store(false, Ordering::Release);
             let hook = unsafe {
                 SetWindowsHookExW(
                     WH_MOUSE_LL,
@@ -318,6 +337,10 @@ impl SelectionProbe for WindowsSelection {
         }
     }
 
+    fn take_double_click(&mut self) -> Option<Point> {
+        self.take_double_click()
+    }
+
     fn take_selection_release(&mut self) -> Option<Point> {
         if RELEASED.swap(false, Ordering::AcqRel) {
             Some(Point {
@@ -330,8 +353,10 @@ impl SelectionProbe for WindowsSelection {
     }
 
     fn escape_pressed(&self) -> bool {
+        // High bit: down now. Low bit: pressed since the last call, so a
+        // tap shorter than the 25 ms poll is not lost.
         let state = unsafe { GetAsyncKeyState(VK_ESCAPE as i32) };
-        state < 0
+        state < 0 || state & 1 != 0
     }
 
     fn cursor(&self) -> Point {
@@ -355,6 +380,15 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
         let info = &*(lparam as *const MSLLHOOKSTRUCT);
         let message = wparam as u32;
         if message == WM_LBUTTONDOWN {
+            let now = GetTickCount64();
+            let previous = LAST_DOWN_TICK.swap(now, Ordering::AcqRel);
+            let near = (info.pt.x - DOWN_X.load(Ordering::Acquire)).abs()
+                + (info.pt.y - DOWN_Y.load(Ordering::Acquire)).abs()
+                <= 4;
+            DOUBLE_DOWN.store(
+                previous != 0 && now - previous <= u64::from(GetDoubleClickTime().max(1)) && near,
+                Ordering::Release,
+            );
             DOWN_X.store(info.pt.x, Ordering::Release);
             DOWN_Y.store(info.pt.y, Ordering::Release);
             DRAGGING.store(true, Ordering::Release);
@@ -366,6 +400,10 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                     RELEASE_X.store(info.pt.x, Ordering::Release);
                     RELEASE_Y.store(info.pt.y, Ordering::Release);
                     RELEASED.store(true, Ordering::Release);
+                } else if DOUBLE_DOWN.swap(false, Ordering::AcqRel) {
+                    DOUBLE_X.store(info.pt.x, Ordering::Release);
+                    DOUBLE_Y.store(info.pt.y, Ordering::Release);
+                    DOUBLE_CLICKED.store(true, Ordering::Release);
                 }
             }
             if PICKER.load(Ordering::Acquire) {
@@ -496,12 +534,13 @@ unsafe fn focused_probe(uia: &IUIAutomation) -> Option<CurrentSelection> {
                 text: String::new(),
                 end: None,
                 password: true,
+                own_window: is_own_window(&element),
             });
         }
         if let Ok(pattern) =
             element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
         {
-            return selection_from_pattern(&pattern);
+            return selection_from_pattern(&pattern, is_own_window(&element));
         }
         let Some(walker) = walker.as_ref() else {
             break;
@@ -514,7 +553,23 @@ unsafe fn focused_probe(uia: &IUIAutomation) -> Option<CurrentSelection> {
     None
 }
 
-unsafe fn selection_from_pattern(pattern: &IUIAutomationTextPattern) -> Option<CurrentSelection> {
+/// True when the element's window belongs to this process (Bar, Settings).
+unsafe fn is_own_window(element: &IUIAutomationElement) -> bool {
+    let Ok(handle) = element.CurrentNativeWindowHandle() else {
+        return false;
+    };
+    if handle.0.is_null() {
+        return false;
+    }
+    let mut process = 0u32;
+    GetWindowThreadProcessId(handle.0 as HWND, &mut process);
+    process == std::process::id()
+}
+
+unsafe fn selection_from_pattern(
+    pattern: &IUIAutomationTextPattern,
+    own_window: bool,
+) -> Option<CurrentSelection> {
     let ranges = pattern.GetSelection().ok()?;
     let mut text = String::new();
     let mut last: Option<IUIAutomationTextRange> = None;
@@ -535,6 +590,7 @@ unsafe fn selection_from_pattern(pattern: &IUIAutomationTextPattern) -> Option<C
         text,
         end,
         password: false,
+        own_window,
     })
 }
 
