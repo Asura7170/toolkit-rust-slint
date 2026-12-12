@@ -353,8 +353,10 @@ impl SelectionProbe for WindowsSelection {
     }
 
     fn escape_pressed(&self) -> bool {
+        // High bit: down now. Low bit: pressed since the last call, so a
+        // tap shorter than the 25 ms poll is not lost.
         let state = unsafe { GetAsyncKeyState(VK_ESCAPE as i32) };
-        state < 0
+        state < 0 || state & 1 != 0
     }
 
     fn cursor(&self) -> Point {
