@@ -757,11 +757,12 @@ impl ShellPlatform for Desktop {
     fn set_selection_mode(&mut self, _active: bool) {}
 
     #[cfg(target_os = "linux")]
-    fn show_loupe(&mut self, _at: Point, _readout: bool) {
+    fn show_loupe(&mut self, _at: Point, _readout: bool) -> bool {
         if !self.loupe_notice_shown {
             self.loupe_notice_shown = true;
             self.show_result(&crate::linux_portal::unavailable_notice("the Loupe"), false);
         }
+        false
     }
 
     #[cfg(target_os = "linux")]
@@ -994,12 +995,12 @@ impl ShellPlatform for Desktop {
     }
 
     #[cfg(windows)]
-    fn show_loupe(&mut self, at: Point, readout: bool) {
+    fn show_loupe(&mut self, at: Point, readout: bool) -> bool {
         // The toolkit's own windows are never magnified: the frame is skipped
         // instead of capturing the Loupe or the Bar underneath the cursor.
         if toolkit_window_at(at) {
             self.hide_loupe();
-            return;
+            return false;
         }
         // Move the window beside the cursor before capturing, so its previous
         // position can never fall inside the new crop.
@@ -1046,6 +1047,7 @@ impl ShellPlatform for Desktop {
                 })
                 .is_some();
         }
+        true
     }
 
     #[cfg(windows)]

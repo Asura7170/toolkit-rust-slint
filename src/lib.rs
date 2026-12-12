@@ -130,8 +130,9 @@ pub trait ShellPlatform: SelectionProbe {
     fn pick_svg_file(&mut self) -> Option<PathBuf>;
     /// Shows the saved Actions in Settings.
     fn show_actions(&mut self, actions: &[Action]);
-    /// Shows the Loupe at the point, capturing the screen around the cursor.
-    fn show_loupe(&mut self, at: Point, readout: bool);
+    /// Shows the Loupe at the point, capturing the screen around the cursor;
+    /// false when it stays hidden (cursor over a toolkit window).
+    fn show_loupe(&mut self, at: Point, readout: bool) -> bool;
     fn hide_loupe(&mut self);
     /// Arms the left click the color picker reads.
     fn set_picker(&mut self, active: bool);
@@ -1646,8 +1647,8 @@ impl<P: ShellPlatform> Shell<P> {
                 self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                if self.loupe_should_show(point) {
-                    self.platform.show_loupe(point, true);
+                if self.loupe_shown_at != Some(point) {
+                    self.loupe_shown_at = self.platform.show_loupe(point, true).then_some(point);
                 }
             }
             return;
@@ -1659,8 +1660,8 @@ impl<P: ShellPlatform> Shell<P> {
                 self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                if self.loupe_should_show(point) {
-                    self.platform.show_loupe(point, false);
+                if self.loupe_should_show(point) && !self.platform.show_loupe(point, false) {
+                    self.loupe_shown_at = None;
                 }
             }
             return;
