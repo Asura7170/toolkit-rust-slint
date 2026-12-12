@@ -35,13 +35,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, IsWindow, SetForegroundWindow,
 };
 
-use crate::library::DownloadCandidate;
+use crate::library::{DownloadCandidate, Favorite};
 use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 use crate::settings::{Keywords, Settings as SettingsData};
 use crate::{
-    Bar, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
+    Bar, FavoriteEntry, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray,
+    WorkArea,
 };
 
 /// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
@@ -108,6 +109,22 @@ impl Desktop {
                     capture: keywords.capture.to_string(),
                 }),
             );
+        });
+
+        let weak = shell.clone();
+        self.settings.on_favorite_added(move |name, target| {
+            dispatch(
+                &weak,
+                ShellEvent::FavoriteAdded {
+                    name: name.to_string(),
+                    target: target.to_string(),
+                },
+            );
+        });
+
+        let weak = shell.clone();
+        self.settings.on_favorite_removed(move |index| {
+            dispatch(&weak, ShellEvent::FavoriteRemoved(index as usize));
         });
 
         let weak = shell.clone();
@@ -307,6 +324,25 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.alert.show() {
             eprintln!("could not show the Timer alert: {error}");
         }
+    }
+
+    fn show_favorites(&mut self, favorites: &[Favorite]) {
+        let rows: Vec<FavoriteEntry> = favorites
+            .iter()
+            .map(|favorite| {
+                let target = match &favorite.target {
+                    LaunchTarget::Path(path) => path.to_string_lossy().into_owned(),
+                    LaunchTarget::Url(url) => url.clone(),
+                    LaunchTarget::AppId(id) => id.clone(),
+                };
+                FavoriteEntry {
+                    name: favorite.name.as_str().into(),
+                    target: target.as_str().into(),
+                }
+            })
+            .collect();
+        self.settings
+            .set_favorites(ModelRc::new(VecModel::from(rows)));
     }
 
     fn show_llm_status(&mut self, text: &str) {
@@ -695,7 +731,17 @@ fn primary_work_area() -> WorkArea {
 
 #[cfg(test)]
 mod tests {
+    use crate::routing::IconSource;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;
+
+    #[test]
+    fn a_system_library_yields_a_visible_icon() {
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_string());
+        let path = std::path::PathBuf::from(windir).join("System32\\shell32.dll");
+        let image = super::shell_icon(&IconSource::File(path)).expect("a shell icon");
+
+        assert!(image.size().width > 0 && image.size().height > 0);
+    }
 
     #[test]
     fn a_non_bmp_glyph_becomes_two_unicode_code_units() {

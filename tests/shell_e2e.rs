@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use toolkit::library::DownloadCandidate;
+use toolkit::library::{DownloadCandidate, Favorite};
 use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
@@ -30,6 +30,7 @@ struct FakePlatform {
     inserted: Vec<String>,
     insertion_works: bool,
     alerts: Vec<String>,
+    favorites: Vec<Favorite>,
 }
 
 impl FakePlatform {
@@ -60,6 +61,7 @@ impl FakePlatform {
             inserted: Vec::new(),
             insertion_works: true,
             alerts: Vec::new(),
+            favorites: Vec::new(),
         }
     }
 
@@ -107,6 +109,10 @@ impl ShellPlatform for FakePlatform {
     fn show_settings(&mut self, settings: &Settings) {
         self.settings_shown = Some(settings.clone());
         self.settings_visible = true;
+    }
+
+    fn show_favorites(&mut self, favorites: &[Favorite]) {
+        self.favorites = favorites.to_vec();
     }
 
     fn show_llm_status(&mut self, text: &str) {
@@ -675,6 +681,68 @@ fn a_rejected_key_on_ask_shows_the_reason_in_the_bar() {
     );
 }
 
+#[test]
+fn favorites_added_and_removed_in_settings_update_the_bar_and_the_file() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-favorites-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings_path = folder.join("settings.conf");
+    let favorites_path = folder.join("favorites.tsv");
+    let mut shell = Shell::with_settings(
+        FakePlatform::new(),
+        Settings::default(),
+        Some(settings_path),
+    );
+
+    shell.handle(ShellEvent::Settings);
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "YouTube".to_string(),
+        target: "https://www.youtube.com".to_string(),
+    });
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "youtube".to_string(),
+        target: "https://other.example".to_string(),
+    });
+    shell.handle(ShellEvent::FavoriteAdded {
+        name: "Other".to_string(),
+        target: "https://www.youtube.com".to_string(),
+    });
+
+    assert_eq!(
+        shell.platform().favorites.len(),
+        1,
+        "name and target stay unique"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&favorites_path).expect("favorites file"),
+        "url\tYouTube\thttps://www.youtube.com\n",
+        "adding persists immediately"
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Favorite);
+    assert_eq!(shell.platform().rows[0].title, "YouTube");
+
+    shell.handle(ShellEvent::FavoriteRemoved(0));
+    assert!(shell.platform().favorites.is_empty());
+    assert_eq!(
+        std::fs::read_to_string(&favorites_path).expect("favorites file"),
+        "",
+        "removing persists immediately"
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::Hotkey);
+    assert!(shell
+        .platform()
+        .rows
+        .iter()
+        .all(|row| row.kind != RowKind::Favorite));
+
+    std::fs::remove_file(&favorites_path).ok();
+    std::fs::remove_file(folder.join("settings.conf")).ok();
+    std::fs::remove_dir(&folder).ok();
+}
+
 fn fs_remove(path: &std::path::Path) {
     std::fs::remove_file(path).ok();
 }
@@ -695,7 +763,7 @@ fn current_millis() -> u64 {
 }
 
 #[test]
-fn an_empty_bar_lists_favorites_then_fresh_downloads_then_ask_ai() {
+fn an_empty_bar_lists_favorites_and_a_download_on_the_first_paint_without_a_tick() {
     let folder = std::env::temp_dir().join(format!("toolkit-e2e-empty-bar-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("settings.conf");
