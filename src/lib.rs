@@ -1763,11 +1763,14 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         };
         self.exit_selection_mode();
-        let target = self.platform.selection_target(point);
+        // A keyboard copy leaves the cursor anywhere; anchor at the end
+        // of the live selection when it exposes its rectangle.
+        let anchor = current.as_ref().and_then(|current| current.end).unwrap_or(point);
+        let target = self.platform.selection_target(anchor);
         self.pending = Some(PendingSelection {
             text: copied,
             target,
-            point,
+            point: anchor,
         });
         self.pending_capture = None;
         self.run_action(index);

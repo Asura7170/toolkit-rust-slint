@@ -1342,7 +1342,39 @@ fn the_action_result_opens_anchored_where_the_automatic_popup_was() {
 }
 
 #[test]
-fn the_direct_shortcut_result_opens_anchored_at_the_cursor() {
+fn the_direct_shortcut_result_opens_anchored_at_the_selection_end() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
+    shell.platform_mut().current = Some(auto_selection(
+        "Fresh copy",
+        Point { x: 320, y: 260 },
+    ));
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the waiting window opens at the end of the selection, not the cursor"
+    );
+    shell.platform_mut().current = None;
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the answer stays at the selection end"
+    );
+}
+
+#[test]
+fn the_direct_shortcut_result_opens_anchored_at_the_cursor_without_a_selection_end() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
 
@@ -1355,7 +1387,7 @@ fn the_direct_shortcut_result_opens_anchored_at_the_cursor() {
     assert_eq!(
         shell.platform().result_anchor,
         Some(Point { x: 70, y: 80 }),
-        "the waiting window opens at the chord"
+        "the waiting window opens at the cursor when no rectangle is exposed"
     );
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() == Some("Hola")
@@ -1364,7 +1396,7 @@ fn the_direct_shortcut_result_opens_anchored_at_the_cursor() {
     assert_eq!(
         shell.platform().result_anchor,
         Some(Point { x: 70, y: 80 }),
-        "the answer stays at the chord"
+        "the answer stays at the cursor"
     );
 }
 
