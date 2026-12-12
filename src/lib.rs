@@ -266,7 +266,12 @@ pub enum ShellEvent {
     /// The automatic Popup toggle changed in Settings.
     AutoPopupChanged(bool),
     /// The Popup sequence was enabled, disabled or retimed in Settings.
-    SequencesChanged { enabled: bool, window_ms: i32 },
+    SequencesChanged {
+        enabled: bool,
+        window_ms: i32,
+        /// Name of the Action the Direct shortcut runs.
+        action: String,
+    },
     /// The Clipboard/Capture caps were edited in Settings (raw text fields).
     ListsCapsChanged { clipboard: String, capture: String },
     /// A Favorite was added in Settings.
@@ -409,6 +414,9 @@ pub struct Shell<P: ShellPlatform> {
     lists: Rc<RefCell<lists::StoredLists>>,
     suppress_clipboard_through: u32,
     last_clipboard_sequence: u32,
+    /// Text of the last drained Clipboard observation, for the identical
+    /// guard behind the Direct shortcut.
+    last_clipboard_text: Option<String>,
 }
 
 /// A background result tagged with the generation that launched it, so a
@@ -565,6 +573,7 @@ impl<P: ShellPlatform> Shell<P> {
             lists,
             suppress_clipboard_through: 0,
             last_clipboard_sequence: 0,
+            last_clipboard_text: None,
             ask_generation: 0,
             action_generation: 0,
             voices_generation: 0,
@@ -613,10 +622,11 @@ impl<P: ShellPlatform> Shell<P> {
                 self.selection_mode = !self.selection_mode;
                 self.platform.set_selection_mode(self.selection_mode);
             }
-            ShellEvent::SelectedTextHotkey | ShellEvent::DoubleChordHotkey => {
+            ShellEvent::SelectedTextHotkey => {
                 let point = self.platform.cursor();
                 self.open_popup_at(point);
             }
+            ShellEvent::DoubleChordHotkey => self.run_direct_shortcut(),
             ShellEvent::CaptureHotkey => {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
@@ -790,13 +800,23 @@ impl<P: ShellPlatform> Shell<P> {
                 self.settings.hotkeys = hotkeys;
                 self.save_settings();
             }
-            ShellEvent::SequencesChanged { enabled, window_ms } => {
+            ShellEvent::SequencesChanged {
+                enabled,
+                window_ms,
+                action,
+            } => {
+                let action = action.trim().to_string();
                 let sequences = Sequences {
                     enabled,
                     window_ms: window_ms.clamp(
                         i32::from(Sequences::MIN_WINDOW_MS),
                         i32::from(Sequences::MAX_WINDOW_MS),
                     ) as u16,
+                    direct_action: if action.is_empty() {
+                        self.settings.sequences.direct_action.clone()
+                    } else {
+                        action
+                    },
                     ..self.settings.sequences.clone()
                 };
                 let previous = self.settings.sequences.clone();
@@ -1460,6 +1480,12 @@ impl<P: ShellPlatform> Shell<P> {
             {
                 continue;
             }
+            match &observation.payload {
+                ClipboardPayload::Text(text) => {
+                    self.last_clipboard_text = Some(text.clone());
+                }
+                _ => self.last_clipboard_text = None,
+            }
             if let Some(entry) = lists::StoredLists::entry_from_payload(&observation.payload) {
                 changed |= self.lists.borrow_mut().record_clipboard(entry);
             }
@@ -1496,6 +1522,64 @@ impl<P: ShellPlatform> Shell<P> {
         self.pending_capture = None;
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point);
+    }
+
+    /// Runs the Direct shortcut: the configured Action on the copied text,
+    /// with no Popup. The hook carries no payload, so the text comes from
+    /// the last drained Clipboard observation (poll drains before the
+    /// sequence check) and the live selection read, the same UIA-first
+    /// pipeline the Popup used, confirms both copies were identical.
+    fn run_direct_shortcut(&mut self) {
+        if !self.settings.auto_popup_enabled {
+            return;
+        }
+        // Fullscreen silence (ticket 03) gates this chord exactly like
+        // the Popup; its platform query is not in this base yet, so the
+        // early return belongs here when it lands.
+        let Some(copied) = self.last_clipboard_text.take() else {
+            return;
+        };
+        let copied = copied.trim().to_string();
+        if copied.is_empty() {
+            return;
+        }
+        let point = self.platform.cursor();
+        let sequence_before = self.platform.clipboard_sequence();
+        let Some(selection) = selection::read_selection(&mut self.platform, point) else {
+            return;
+        };
+        if self.platform.clipboard_sequence() != sequence_before {
+            self.suppress_own_clipboard_write();
+        }
+        if selection.text != copied {
+            return;
+        }
+        let Some(index) = self.direct_action_index() else {
+            return;
+        };
+        self.exit_selection_mode();
+        let target = self.platform.selection_target(point);
+        self.pending = Some(PendingSelection {
+            text: copied,
+            target,
+            point,
+        });
+        self.pending_capture = None;
+        self.run_action(index);
+    }
+
+    /// Catalog index of the configured Direct shortcut Action: the
+    /// stored name first, then Translate when it was renamed or deleted.
+    fn direct_action_index(&self) -> Option<usize> {
+        let target = &self.settings.sequences.direct_action;
+        self.actions
+            .iter()
+            .position(|action| action.name.eq_ignore_ascii_case(target))
+            .or_else(|| {
+                self.actions
+                    .iter()
+                    .position(|action| action.name.eq_ignore_ascii_case("Translate"))
+            })
     }
 
     fn dismiss_popup(&mut self) {

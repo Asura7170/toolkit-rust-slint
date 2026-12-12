@@ -1264,42 +1264,129 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     );
 }
 
-#[test]
-fn the_double_chord_opens_the_popup_on_the_fresh_copy() {
+fn direct_chord_shell(live: &str, copied: &str, chat: Arc<FakeChat>) -> Shell<FakePlatform> {
     let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.uia = UiaRead::Text(live.to_string());
     platform.cursor = Point { x: 70, y: 80 };
     platform.target = Some(Target(11));
-    let mut shell = Shell::new(platform);
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text(copied.to_string()), false);
+    platform.sequence_fired = true;
+    shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default())
+}
 
-    shell.handle(ShellEvent::DoubleChordHotkey);
+#[test]
+fn two_identical_copies_run_the_configured_action_without_a_popup() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
 
-    assert!(shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().popup_actions,
-        ["Listen", "Summarize", "Translate"]
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
     );
-    assert_eq!(shell.platform().popup_point, Some(Point { x: 70, y: 80 }));
-    assert!(!shell.selection_mode());
+    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("Translate the following text"),
+        "{}",
+        calls[0].2
+    );
+    assert!(calls[0].2.contains("Fresh copy"), "{}", calls[0].2);
+    assert!(
+        shell.platform().result_can_replace,
+        "the copied text keeps its target, so Replace stays available"
+    );
     assert_eq!(
         shell.platform().simulate_calls,
         0,
         "UI Automation saw the text the first Ctrl+C copied"
     );
+    assert!(!shell.platform().popup_visible);
 }
 
 #[test]
-fn a_fired_sequence_is_picked_up_by_the_poll_and_opens_the_popup() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Fresh copy".to_string());
-    platform.cursor = Point { x: 30, y: 40 };
-    let mut shell = Shell::new(platform);
+fn two_different_copies_trigger_nothing() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("second fragment", "first fragment", chat.clone());
 
-    shell.platform_mut().sequence_fired = true;
     shell.poll();
 
-    assert!(shell.platform().popup_visible);
-    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn the_master_toggle_gates_the_direct_shortcut() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(
+        chat.calls().is_empty(),
+        "no Action runs while the toggle is off"
+    );
+}
+
+#[test]
+fn the_direct_shortcut_runs_the_configured_action() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short version"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Summarize".to_string(),
+    });
+    assert_eq!(shell.settings().sequences.direct_action, "Summarize");
+
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short version")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("Summarize the following text"),
+        "{}",
+        calls[0].2
+    );
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn an_unknown_direct_action_falls_back_to_translate() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("Translate the following text"),
+        "{}",
+        calls[0].2
+    );
 }
 
 #[test]
@@ -1319,6 +1406,7 @@ fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
     shell.handle(ShellEvent::SequencesChanged {
         enabled: false,
         window_ms: 150,
+        action: "Translate".to_string(),
     });
     let sequences = shell.platform().sequences.clone().expect("sequences");
     assert!(!sequences.enabled);
@@ -1329,6 +1417,7 @@ fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
     shell.handle(ShellEvent::SequencesChanged {
         enabled: true,
         window_ms: 900,
+        action: String::new(),
     });
     assert!(
         shell
@@ -1348,6 +1437,11 @@ fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
         500,
         "900 is clamped to the maximum"
     );
+    assert_eq!(
+        shell.settings().sequences.direct_action,
+        "Translate",
+        "an empty Action name keeps the previous target"
+    );
 }
 
 #[test]
@@ -1358,6 +1452,7 @@ fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
     shell.handle(ShellEvent::SequencesChanged {
         enabled: false,
         window_ms: 220,
+        action: "Summarize".to_string(),
     });
 
     assert_eq!(
