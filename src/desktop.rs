@@ -1002,10 +1002,11 @@ impl ShellPlatform for Desktop {
             self.hide_loupe();
             return false;
         }
-        // Move the window beside the cursor before capturing, so its previous
+        // Move the window onto the cursor before capturing, so its previous
         // position can never fall inside the new crop.
         let size = self.loupe.window().size();
-        let (x, y) = loupe_position(at, size);
+        let (x, y) =
+            loupe::centered_position(at, size.width as i32, size.height as i32, work_area_at(at));
         self.loupe
             .window()
             .set_position(PhysicalPosition::new(x, y));
@@ -2327,24 +2328,36 @@ fn toolkit_window_at(point: Point) -> bool {
     process == std::process::id()
 }
 
-/// Places the Loupe beside the cursor, flipping when it would leave the
-/// primary work area so the crop under the cursor is never covered.
-// shortcut: placement uses the primary work area; off-primary monitors may
-// clip until monitor-aware placement is added.
+/// The work area of the monitor holding the point, so the Loupe clamps
+/// against the display under the cursor instead of always the primary one.
 #[cfg(windows)]
-fn loupe_position(at: Point, size: slint::PhysicalSize) -> (i32, i32) {
-    let area = primary_work_area();
-    let right = area.x + area.width as i32;
-    let bottom = area.y + area.height as i32;
-    let mut x = at.x + 24;
-    if x + size.width as i32 > right {
-        x = at.x - 24 - size.width as i32;
+fn work_area_at(point: Point) -> WorkArea {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: point.x,
+                y: point.y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return WorkArea {
+                x: info.rcWork.left,
+                y: info.rcWork.top,
+                width: (info.rcWork.right - info.rcWork.left) as u32,
+                height: (info.rcWork.bottom - info.rcWork.top) as u32,
+            };
+        }
     }
-    let mut y = at.y + 24;
-    if y + size.height as i32 > bottom {
-        y = at.y - 24 - size.height as i32;
-    }
-    (x.max(area.x), y.max(area.y))
+    primary_work_area()
 }
 
 #[cfg(all(test, windows))]
