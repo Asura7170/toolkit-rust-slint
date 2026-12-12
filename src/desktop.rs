@@ -1488,11 +1488,13 @@ impl ShellPlatform for Desktop {
                     .collect::<Vec<slint::SharedString>>(),
             )));
         let target = self.settings.get_sequence_action_name().to_string();
-        let index = actions
-            .iter()
-            .position(|action| action.name == target)
-            .unwrap_or(0);
-        self.settings.set_sequence_action_index(index as i32);
+        // -1 when the configured Action no longer exists: Settings shows
+        // no selection instead of pointing at an Action the chord would
+        // not run.
+        let index = crate::actions::direct_action_index(actions, &target)
+            .map(|index| index as i32)
+            .unwrap_or(-1);
+        self.settings.set_sequence_action_index(index);
     }
 
     fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>) {

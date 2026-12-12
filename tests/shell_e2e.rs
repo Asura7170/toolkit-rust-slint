@@ -1769,7 +1769,7 @@ fn the_direct_shortcut_runs_the_configured_action() {
 }
 
 #[test]
-fn an_unknown_direct_action_falls_back_to_translate() {
+fn an_unknown_direct_action_notices_instead_of_running_another_action() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
     shell.handle(ShellEvent::SequencesChanged {
@@ -1779,17 +1779,33 @@ fn an_unknown_direct_action_falls_back_to_translate() {
     });
 
     shell.poll();
-    poll_until(&mut shell, |platform| {
-        platform.result_text.as_deref() == Some("Hola")
-    });
 
-    let calls = chat.calls();
-    assert_eq!(calls.len(), 1);
-    assert!(
-        calls[0].2.contains("Translate the following text"),
-        "{}",
-        calls[0].2
-    );
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("the missing Action is explained");
+    assert!(text.contains("Renamed away"), "{text}");
+    assert!(text.contains("no longer exists"), "{text}");
+    assert!(chat.calls().is_empty(), "no other Action runs in silence");
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn an_unknown_direct_action_stays_silent_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+    shell.platform_mut().fullscreen = true;
+
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None, "no notice over fullscreen");
+    assert!(chat.calls().is_empty(), "no Action runs");
 }
 
 #[test]

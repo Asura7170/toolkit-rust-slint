@@ -1759,13 +1759,23 @@ impl<P: ShellPlatform> Shell<P> {
                 copied
             }
         };
-        let Some(index) = self.direct_action_index() else {
-            return;
-        };
-        self.exit_selection_mode();
         // A keyboard copy leaves the cursor anywhere; anchor at the end
         // of the live selection when it exposes its rectangle.
         let anchor = current.as_ref().and_then(|current| current.end).unwrap_or(point);
+        let Some(index) = self.direct_action_index() else {
+            let notice = format!(
+                "The Direct shortcut Action \"{}\" no longer exists. Choose another Action in Settings.",
+                self.settings.sequences.direct_action
+            );
+            self.result = Some(ActionResult {
+                answer: notice.clone(),
+                selection: None,
+            });
+            self.platform.set_result_status("");
+            self.platform.show_result_at(&notice, false, anchor);
+            return;
+        };
+        self.exit_selection_mode();
         let target = self.platform.selection_target(anchor);
         self.pending = Some(PendingSelection {
             text: copied,
@@ -1777,17 +1787,12 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     /// Catalog index of the configured Direct shortcut Action: the
-    /// stored name first, then Translate when it was renamed or deleted.
+    /// shared catalog resolution, with no fallback Action.
     fn direct_action_index(&self) -> Option<usize> {
-        let target = &self.settings.sequences.direct_action;
-        self.actions
-            .iter()
-            .position(|action| action.name.eq_ignore_ascii_case(target))
-            .or_else(|| {
-                self.actions
-                    .iter()
-                    .position(|action| action.name.eq_ignore_ascii_case("Translate"))
-            })
+        actions::direct_action_index(
+            &self.actions,
+            &self.settings.sequences.direct_action,
+        )
     }
 
     fn dismiss_popup(&mut self) {

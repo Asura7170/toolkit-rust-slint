@@ -74,7 +74,8 @@ pub struct Sequences {
     pub enabled: bool,
     pub window_ms: u16,
     /// Name of the Action the Direct shortcut runs; resolved against the
-    /// catalog at fire time, so a renamed or deleted Action falls back.
+    /// catalog at fire time, so a renamed or deleted Action is reported
+    /// instead of silently running another one.
     pub direct_action: String,
 }
 
