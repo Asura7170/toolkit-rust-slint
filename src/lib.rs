@@ -1415,17 +1415,25 @@ impl<P: ShellPlatform> Shell<P> {
         if self.color_picker {
             // The picker's own click must not replay as a selection later.
             self.platform.take_selection_release();
+            self.platform.take_double_click();
             self.auto_candidate = None;
             return;
         }
         if !self.settings.auto_popup_enabled {
             // Drop stale releases so re-enabling cannot replay an old drag.
             self.platform.take_selection_release();
+            self.platform.take_double_click();
             self.auto_candidate = None;
             return;
         }
         if self.platform.dragging() {
             self.auto_candidate = None;
+            return;
+        }
+        if let Some(click) = self.platform.take_double_click() {
+            if let Some(current) = self.platform.current_selection() {
+                self.raise_auto_popup(current, click);
+            }
             return;
         }
         if let Some(release) = self.platform.take_selection_release() {

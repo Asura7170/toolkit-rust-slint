@@ -2160,6 +2160,10 @@ impl SelectionProbe for Desktop {
         self.selection.take_selection_release()
     }
 
+    fn take_double_click(&mut self) -> Option<Point> {
+        self.selection.take_double_click()
+    }
+
     fn escape_pressed(&self) -> bool {
         self.selection.escape_pressed()
     }

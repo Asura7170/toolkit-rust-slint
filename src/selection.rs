@@ -130,6 +130,11 @@ pub trait SelectionProbe {
     fn take_selection_release(&mut self) -> Option<Point> {
         None
     }
+    /// One finished double-click, if any: a double-clicked word raises
+    /// the automatic Popup at once, without the keyboard settle.
+    fn take_double_click(&mut self) -> Option<Point> {
+        None
+    }
     fn escape_pressed(&self) -> bool {
         false
     }

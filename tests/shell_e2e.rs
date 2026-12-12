@@ -74,6 +74,7 @@ struct FakePlatform {
     result_can_replace: bool,
     result_status: String,
     release: Option<Point>,
+    double_click: Option<Point>,
     escape: bool,
     cursor: Point,
     uia: UiaRead,
@@ -166,6 +167,7 @@ impl FakePlatform {
             result_can_replace: false,
             result_status: String::new(),
             release: None,
+            double_click: None,
             escape: false,
             cursor: Point { x: 0, y: 0 },
             uia: UiaRead::NoSelection,
@@ -578,6 +580,10 @@ impl SelectionProbe for FakePlatform {
 
     fn take_selection_release(&mut self) -> Option<Point> {
         self.release.take()
+    }
+
+    fn take_double_click(&mut self) -> Option<Point> {
+        self.double_click.take()
     }
 
     fn escape_pressed(&self) -> bool {
@@ -1686,6 +1692,47 @@ fn an_empty_keyboard_selection_never_raises_the_popup() {
         !shell.platform().popup_visible,
         "an empty caret raises nothing"
     );
+}
+
+#[test]
+fn a_double_clicked_word_raises_the_popup_immediately() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("word", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+
+    shell.poll();
+
+    assert!(
+        shell.platform().popup_visible,
+        "no settle for a double-click"
+    );
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 320, y: 260 }));
+    assert_eq!(shell.platform().current_calls.get(), 1);
+    assert_eq!(shell.platform().simulate_calls, 0);
+}
+
+#[test]
+fn a_double_click_in_a_password_field_or_own_window_stays_silent() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        password: true,
+        ..auto_selection("hunter2", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "a password raises nothing");
+
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("typed in the Bar", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "own windows stay silent");
 }
 
 #[test]
