@@ -755,7 +755,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "Global chords for Selection mode and for opening the Popup on already selected text. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active.";
+                text: "Global chords for the Bar, Selection mode, Capture and the Loupe. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active. No shortcut opens the Popup: it appears by itself when a selection ends.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -907,7 +907,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "On Windows, pressing Ctrl+C twice inside the window runs the configured Action on the fresh copy. A single Ctrl+C still copies normally.";
+                text: "On Windows, when you finish selecting text, the Popup appears next to your selection, with your Actions one click away. Copy the same text twice in a row, quickly, and the configured Action runs straight away instead, with no Popup at all: that is the Direct shortcut. A single Ctrl+C still copies normally, and copying two different texts in a row runs nothing. While a game or a video is full screen, both paths stay silent: no Popup appears and no Action runs.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -983,7 +983,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "The Ctrl+C C sequence uses a low-level keyboard hook. It observes keystrokes to detect the double chord and never stores or logs them, but some antivirus products may flag it. It does nothing over elevated windows or on the lock screen. When the sequence is disabled, a single Ctrl+C is the fallback chord instead of copying.";
+                text: "The Ctrl+C C sequence uses a low-level keyboard hook. It observes keystrokes to detect the double copy and never stores or logs them, but some antivirus products may flag it. It does nothing over elevated windows or on the lock screen. When the sequence is off, copying works as usual and nothing runs.";
                 color: #4a4f59;
                 font-size: 12px;
                 wrap: word-wrap;
@@ -1003,14 +1003,14 @@ export component Settings inherits Window {
             }
 
             if root.linux-available : Text {
-                text: "Clipboard monitoring is unavailable on Linux, so the Clipboard list cannot be populated here. Copy text first, then press the selected-text hotkey to open the Popup for it. Ctrl+C is never bound globally.";
+                text: "Clipboard monitoring is unavailable on Linux, so the Clipboard list cannot be populated here. Ctrl+C is never bound globally.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
             }
 
             if root.linux-available : Text {
-                text: "Press the Double-press chord twice within the Popup sequence window to open the Popup at once; a single press opens it after the window.";
+                text: "Press the Double-press chord twice within the window to run the configured Action straight away, with no Popup. A single press does nothing.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;

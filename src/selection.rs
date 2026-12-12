@@ -57,7 +57,7 @@ pub enum Surface {
     Other,
 }
 
-/// A snapshot of the Clipboard taken before a simulated copy.
+/// A snapshot of the Clipboard.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClipboardPayload {
     Empty,
@@ -67,7 +67,7 @@ pub enum ClipboardPayload {
         height: usize,
         bytes: Vec<u8>,
     },
-    /// File lists are never overwritten by a simulated copy.
+    /// File lists carry no text to act on.
     Files,
     /// Anything the toolkit cannot restore byte for byte.
     Other,
