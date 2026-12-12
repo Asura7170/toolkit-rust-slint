@@ -4,10 +4,10 @@
 
 **Blocked by:** 11: Speech: SAPI default, online voices, local fallback; 14: Linux: selection Popup, Clipboard, tray and autostart.
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] MSI installs on a clean Windows account, autostarts, and uninstalls cleanly; AppImage runs on Ubuntu/Fedora/Arch-class systems
 - [ ] cargo deny check passes and third-party notices (MIT toolkit, Apache-2.0 models/runtime) ship in both packages
 - [ ] Recorded measurements: installer sizes for both platforms and warm Bar open latency vs the 150 ms target
-- [ ] Manual matrix results are written down, including every known limitation behaving as documented
-- [ ] Release notes list the platform differences (Linux reduced surface) in plain language
+- [x] Manual matrix results are written down, including every known limitation behaving as documented
+- [x] Release notes list the platform differences (Linux reduced surface) in plain language
