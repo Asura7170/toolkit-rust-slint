@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+use toolkit::hotkeys::{Chord, Hotkeys};
 use toolkit::library::{DownloadCandidate, Favorite};
 use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
-
-use toolkit::hotkeys::{Chord, Hotkeys};
 use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
 use toolkit::settings::{Keywords, Settings};
 use toolkit::{top_center_position, LlmServices, Shell, ShellEvent, ShellPlatform, WorkArea};
@@ -29,14 +29,9 @@ struct FakePlatform {
     rows: Vec<Row>,
     selected: usize,
     copied: Vec<String>,
-    programs: Vec<Program>,
-    downloads: Vec<DownloadCandidate>,
-    opened: Vec<LaunchTarget>,
-    foreground: Option<PathBuf>,
     inserted: Vec<String>,
     insertion_works: bool,
     alerts: Vec<String>,
-    favorites: Vec<Favorite>,
     hotkeys: Option<Hotkeys>,
     selection_mode: bool,
     popup_visible: bool,
@@ -48,6 +43,13 @@ struct FakePlatform {
     action_editor_errors: Vec<String>,
     actions_shown: Vec<toolkit::actions::Action>,
     picked_svg: Option<PathBuf>,
+    loupe_visible: bool,
+    loupe_positions: Vec<Point>,
+    loupe_readout: bool,
+    picker: bool,
+    click: Option<Point>,
+    pixel: (u8, u8, u8),
+    dragging: bool,
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
@@ -66,6 +68,11 @@ struct FakePlatform {
     target: Option<Target>,
     inserted_into: Vec<(Target, String)>,
     insert_works: bool,
+    programs: Vec<Program>,
+    downloads: Vec<DownloadCandidate>,
+    opened: Vec<LaunchTarget>,
+    foreground: Option<PathBuf>,
+    favorites: Vec<Favorite>,
 }
 
 impl FakePlatform {
@@ -92,14 +99,9 @@ impl FakePlatform {
             rows: Vec::new(),
             selected: 0,
             copied: Vec::new(),
-            programs: Vec::new(),
-            downloads: Vec::new(),
-            opened: Vec::new(),
-            foreground: None,
             inserted: Vec::new(),
             insertion_works: true,
             alerts: Vec::new(),
-            favorites: Vec::new(),
             hotkeys: None,
             selection_mode: false,
             popup_visible: false,
@@ -111,6 +113,13 @@ impl FakePlatform {
             action_editor_errors: Vec::new(),
             actions_shown: Vec::new(),
             picked_svg: None,
+            loupe_visible: false,
+            loupe_positions: Vec::new(),
+            loupe_readout: false,
+            picker: false,
+            click: None,
+            pixel: (0, 0, 0),
+            dragging: false,
             result_visible: false,
             result_text: None,
             result_can_replace: false,
@@ -129,6 +138,11 @@ impl FakePlatform {
             target: None,
             inserted_into: Vec::new(),
             insert_works: true,
+            programs: Vec::new(),
+            downloads: Vec::new(),
+            opened: Vec::new(),
+            foreground: None,
+            favorites: Vec::new(),
         }
     }
 
@@ -219,6 +233,31 @@ impl ShellPlatform for FakePlatform {
 
     fn popup_visible(&self) -> bool {
         self.popup_visible
+    }
+
+    fn show_loupe(&mut self, at: Point, readout: bool) {
+        self.loupe_visible = true;
+        self.loupe_positions.push(at);
+        self.loupe_readout = readout;
+    }
+
+    fn hide_loupe(&mut self) {
+        self.loupe_visible = false;
+    }
+
+    fn set_picker(&mut self, active: bool) {
+        self.picker = active;
+        if !active {
+            self.click = None;
+        }
+    }
+
+    fn take_pick_click(&mut self) -> Option<Point> {
+        self.click.take()
+    }
+
+    fn pick_pixel(&self, _point: Point) -> Option<(u8, u8, u8)> {
+        Some(self.pixel)
     }
 
     fn show_result(&mut self, text: &str, can_replace: bool) {
@@ -382,6 +421,10 @@ impl SelectionProbe for FakePlatform {
 
     fn cursor(&self) -> Point {
         self.cursor
+    }
+
+    fn dragging(&self) -> bool {
+        self.dragging
     }
 }
 
@@ -964,184 +1007,6 @@ fn fs_remove(path: &std::path::Path) {
     std::fs::remove_file(path).ok();
 }
 
-fn program(name: &str, target: &str) -> Program {
-    Program {
-        name: name.to_string(),
-        target: LaunchTarget::Path(PathBuf::from(target)),
-        icon: None,
-    }
-}
-
-fn current_millis() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_millis() as u64)
-        .unwrap_or_default()
-}
-
-#[test]
-fn an_empty_bar_lists_favorites_and_a_download_on_the_first_paint_without_a_tick() {
-    let folder = std::env::temp_dir().join(format!("toolkit-e2e-empty-bar-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("settings.conf");
-    let favorites = folder.join("favorites.tsv");
-    std::fs::write(&favorites, "url\tYouTube\thttps://www.youtube.com\n").unwrap();
-
-    let mut platform = FakePlatform::new();
-    platform.downloads = vec![DownloadCandidate {
-        path: PathBuf::from("C:/Users/kevin/Downloads/report.pdf"),
-        size: 1_024,
-        modified_ms: current_millis() - 60_000,
-    }];
-    let mut shell = Shell::with_settings(platform, Settings::default(), Some(path.clone()));
-
-    shell.handle(ShellEvent::Hotkey);
-
-    let rows = &shell.platform().rows;
-    assert_eq!(rows[0].kind, RowKind::Favorite);
-    assert_eq!(rows[0].title, "YouTube");
-    assert_eq!(rows[1].kind, RowKind::Download);
-    assert_eq!(rows[1].title, "report.pdf");
-    assert!(rows[1].icon.is_some());
-    assert_eq!(rows.last().unwrap().kind, RowKind::AskAi);
-    assert_eq!(shell.platform().selected, 0);
-
-    std::fs::remove_file(&favorites).ok();
-    std::fs::remove_file(&path).ok();
-    std::fs::remove_dir(&folder).ok();
-}
-
-#[test]
-fn typing_a_program_opens_it_with_enter_and_it_appears_in_recents() {
-    let mut platform = FakePlatform::new();
-    platform.programs = vec![
-        program("Visual Studio Code", "C:/Program Files/Code/Code.exe"),
-        program("Editor", "C:/Editor/editor.exe"),
-    ];
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::Hotkey);
-    shell.handle(ShellEvent::QueryEdited("visual".to_string()));
-
-    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
-    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
-
-    shell.handle(ShellEvent::Activate(0));
-
-    assert_eq!(
-        shell.platform().opened,
-        [LaunchTarget::Path(PathBuf::from(
-            "C:/Program Files/Code/Code.exe"
-        ))]
-    );
-    assert!(!shell.bar_visible());
-
-    shell.handle(ShellEvent::Hotkey);
-
-    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
-    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
-    assert_eq!(shell.platform().rows[0].subtitle, "Program");
-}
-
-#[test]
-fn a_newly_installed_program_is_refreshed_without_reloading_the_toolkit() {
-    let mut shell = Shell::new(FakePlatform::new());
-
-    shell.handle(ShellEvent::Hotkey);
-    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
-    assert_eq!(shell.platform().rows[0].kind, RowKind::AskAi);
-
-    shell.handle(ShellEvent::Hotkey);
-    shell
-        .platform_mut()
-        .programs
-        .push(program("Editor", "C:/Editor/editor.exe"));
-    shell.handle(ShellEvent::Hotkey);
-    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
-
-    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
-    assert_eq!(shell.platform().rows[0].title, "Editor");
-}
-
-#[test]
-fn a_foreground_switch_adds_the_app_to_recents_in_memory() {
-    let mut platform = FakePlatform::new();
-    platform.foreground = Some(PathBuf::from("C:/Apps/Code.exe"));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::Tick);
-    shell.handle(ShellEvent::Hotkey);
-
-    let rows = &shell.platform().rows;
-    assert_eq!(rows[0].kind, RowKind::Program);
-    assert_eq!(rows[0].title, "Code");
-    assert_eq!(rows[0].subtitle, "Program");
-    let row_count = rows.len();
-
-    shell.handle(ShellEvent::Tick);
-    assert_eq!(
-        shell.platform().rows.len(),
-        row_count,
-        "the same app is not duplicated in Recents"
-    );
-}
-
-#[test]
-fn a_partial_download_never_reaches_the_empty_bar() {
-    let mut platform = FakePlatform::new();
-    platform.downloads = vec![
-        DownloadCandidate {
-            path: PathBuf::from("C:/Downloads/movie.mp4.crdownload"),
-            size: 10,
-            modified_ms: current_millis() - 60_000,
-        },
-        DownloadCandidate {
-            path: PathBuf::from("C:/Downloads/movie.mp4"),
-            size: 10,
-            modified_ms: current_millis() - 60_000,
-        },
-    ];
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::Hotkey);
-
-    assert!(shell
-        .platform()
-        .rows
-        .iter()
-        .all(|row| row.kind != RowKind::Download || row.title == "movie.mp4"));
-    assert_eq!(shell.platform().rows[0].kind, RowKind::Download);
-}
-
-#[test]
-fn enter_on_a_favorite_url_opens_it_and_keeps_it_first_in_the_empty_bar() {
-    let folder = std::env::temp_dir().join(format!("toolkit-e2e-favorite-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    let path = folder.join("settings.conf");
-    std::fs::write(
-        folder.join("favorites.tsv"),
-        "url\tYouTube\thttps://www.youtube.com\n",
-    )
-    .unwrap();
-    let mut shell = Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path));
-
-    shell.handle(ShellEvent::Hotkey);
-    shell.handle(ShellEvent::Activate(0));
-
-    assert_eq!(
-        shell.platform().opened,
-        [LaunchTarget::Url("https://www.youtube.com".to_string())]
-    );
-
-    shell.handle(ShellEvent::Hotkey);
-    assert_eq!(shell.platform().rows[0].kind, RowKind::Favorite);
-    assert_eq!(shell.platform().rows[0].title, "YouTube");
-
-    std::fs::remove_file(folder.join("favorites.tsv")).ok();
-    std::fs::remove_file(folder.join("settings.conf")).ok();
-    std::fs::remove_dir(&folder).ok();
-}
-
 #[test]
 fn an_endpoint_failure_opens_the_result_without_replace() {
     let chat = FakeChat::new(FakeAnswer::Unreachable);
@@ -1162,6 +1027,114 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     assert!(
         !shell.platform().result_can_replace,
         "an error message is never offered as a replacement"
+    );
+}
+
+#[test]
+fn the_double_chord_opens_the_popup_on_the_fresh_copy() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::DoubleChordHotkey);
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 70, y: 80 }));
+    assert!(!shell.selection_mode());
+    assert_eq!(
+        shell.platform().simulate_calls,
+        0,
+        "UI Automation saw the text the first Ctrl+C copied"
+    );
+}
+
+#[test]
+fn a_fired_sequence_is_picked_up_by_the_poll_and_opens_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 30, y: 40 };
+    let mut shell = Shell::new(platform);
+
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+
+    assert!(shell.platform().popup_visible);
+    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+}
+
+#[test]
+fn starting_installs_the_default_popup_sequence() {
+    let shell = Shell::new(FakePlatform::new());
+
+    assert_eq!(
+        shell.platform().sequences,
+        Some(toolkit::settings::Sequences::default())
+    );
+}
+
+#[test]
+fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: false,
+        window_ms: 150,
+    });
+    let sequences = shell.platform().sequences.clone().expect("sequences");
+    assert!(!sequences.enabled);
+    assert_eq!(sequences.window_ms, 200, "150 is clamped to the minimum");
+    assert!(!shell.settings().sequences.enabled);
+    assert_eq!(shell.settings().sequences.window_ms, 200);
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 900,
+    });
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled
+    );
+    assert_eq!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .window_ms,
+        500,
+        "900 is clamped to the maximum"
+    );
+}
+
+#[test]
+fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
+    let mut shell = Shell::new(FakePlatform::new());
+    shell.platform_mut().sequence_error = Some("the hook was removed".to_string());
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: false,
+        window_ms: 220,
+    });
+
+    assert_eq!(
+        shell.settings().sequences,
+        toolkit::settings::Sequences::default(),
+        "the failed change is not persisted"
+    );
+    assert_eq!(
+        shell.platform().sequences,
+        Some(toolkit::settings::Sequences::default()),
+        "the previous sequence stays installed"
     );
 }
 
@@ -1491,11 +1464,13 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         selection_mode: "Ctrl+Shift+F5".to_string(),
         selected_text: "Alt+Win+1".to_string(),
+        loupe: "Ctrl+Shift+F7".to_string(),
     });
 
     let expected = Hotkeys {
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
         selected_text: Chord::parse("Alt+Win+1").expect("chord"),
+        loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
     };
     assert_eq!(shell.platform().hotkeys.as_ref(), Some(&expected));
     assert_eq!(Settings::load(&path).hotkeys, expected);
@@ -1503,6 +1478,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         selection_mode: "Q".to_string(),
         selected_text: "Ctrl+Alt+W".to_string(),
+        loupe: "Ctrl+Alt+L".to_string(),
     });
     assert_eq!(
         shell.platform().hotkeys.as_ref(),
@@ -1529,4 +1505,633 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     assert!(notice.contains("API key"), "{notice}");
     assert!(!shell.platform().result_can_replace);
     assert!(chat.calls().is_empty(), "nothing is sent without a key");
+}
+
+fn program(name: &str, target: &str) -> Program {
+    Program {
+        name: name.to_string(),
+        target: LaunchTarget::Path(PathBuf::from(target)),
+        icon: None,
+    }
+}
+
+fn current_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+#[test]
+fn an_empty_bar_lists_favorites_and_a_download_on_the_first_paint_without_a_tick() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-empty-bar-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.conf");
+    let favorites = folder.join("favorites.tsv");
+    std::fs::write(&favorites, "url\tYouTube\thttps://www.youtube.com\n").unwrap();
+
+    let mut platform = FakePlatform::new();
+    platform.downloads = vec![DownloadCandidate {
+        path: PathBuf::from("C:/Users/kevin/Downloads/report.pdf"),
+        size: 1_024,
+        modified_ms: current_millis() - 60_000,
+    }];
+    let mut shell = Shell::with_settings(platform, Settings::default(), Some(path.clone()));
+
+    shell.handle(ShellEvent::Hotkey);
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows[0].kind, RowKind::Favorite);
+    assert_eq!(rows[0].title, "YouTube");
+    assert_eq!(rows[1].kind, RowKind::Download);
+    assert_eq!(rows[1].title, "report.pdf");
+    assert!(rows[1].icon.is_some());
+    assert_eq!(rows.last().unwrap().kind, RowKind::AskAi);
+    assert_eq!(shell.platform().selected, 0);
+
+    std::fs::remove_file(&favorites).ok();
+    std::fs::remove_file(&path).ok();
+    std::fs::remove_dir(&folder).ok();
+}
+
+#[test]
+fn typing_a_program_opens_it_with_enter_and_it_appears_in_recents() {
+    let mut platform = FakePlatform::new();
+    platform.programs = vec![
+        program("Visual Studio Code", "C:/Program Files/Code/Code.exe"),
+        program("Editor", "C:/Editor/editor.exe"),
+    ];
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("visual".to_string()));
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
+
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(
+        shell.platform().opened,
+        [LaunchTarget::Path(PathBuf::from(
+            "C:/Program Files/Code/Code.exe"
+        ))]
+    );
+    assert!(!shell.bar_visible());
+
+    shell.handle(ShellEvent::Hotkey);
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Visual Studio Code");
+    assert_eq!(shell.platform().rows[0].subtitle, "Program");
+}
+
+#[test]
+fn a_newly_installed_program_is_refreshed_without_reloading_the_toolkit() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::AskAi);
+
+    shell.handle(ShellEvent::Hotkey);
+    shell
+        .platform_mut()
+        .programs
+        .push(program("Editor", "C:/Editor/editor.exe"));
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::QueryEdited("editor".to_string()));
+
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Program);
+    assert_eq!(shell.platform().rows[0].title, "Editor");
+}
+
+#[test]
+fn a_foreground_switch_adds_the_app_to_recents_in_memory() {
+    let mut platform = FakePlatform::new();
+    platform.foreground = Some(PathBuf::from("C:/Apps/Code.exe"));
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Tick);
+    shell.handle(ShellEvent::Hotkey);
+
+    let rows = &shell.platform().rows;
+    assert_eq!(rows[0].kind, RowKind::Program);
+    assert_eq!(rows[0].title, "Code");
+    assert_eq!(rows[0].subtitle, "Program");
+    let row_count = rows.len();
+
+    shell.handle(ShellEvent::Tick);
+    assert_eq!(
+        shell.platform().rows.len(),
+        row_count,
+        "the same app is not duplicated in Recents"
+    );
+}
+
+#[test]
+fn a_partial_download_never_reaches_the_empty_bar() {
+    let mut platform = FakePlatform::new();
+    platform.downloads = vec![
+        DownloadCandidate {
+            path: PathBuf::from("C:/Downloads/movie.mp4.crdownload"),
+            size: 10,
+            modified_ms: current_millis() - 60_000,
+        },
+        DownloadCandidate {
+            path: PathBuf::from("C:/Downloads/movie.mp4"),
+            size: 10,
+            modified_ms: current_millis() - 60_000,
+        },
+    ];
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Hotkey);
+
+    assert!(shell
+        .platform()
+        .rows
+        .iter()
+        .all(|row| row.kind != RowKind::Download || row.title == "movie.mp4"));
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Download);
+}
+
+#[test]
+fn enter_on_a_favorite_url_opens_it_and_keeps_it_first_in_the_empty_bar() {
+    let folder = std::env::temp_dir().join(format!("toolkit-e2e-favorite-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("settings.conf");
+    std::fs::write(
+        folder.join("favorites.tsv"),
+        "url\tYouTube\thttps://www.youtube.com\n",
+    )
+    .unwrap();
+    let mut shell = Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path));
+
+    shell.handle(ShellEvent::Hotkey);
+    shell.handle(ShellEvent::Activate(0));
+
+    assert_eq!(
+        shell.platform().opened,
+        [LaunchTarget::Url("https://www.youtube.com".to_string())]
+    );
+
+    shell.handle(ShellEvent::Hotkey);
+    assert_eq!(shell.platform().rows[0].kind, RowKind::Favorite);
+    assert_eq!(shell.platform().rows[0].title, "YouTube");
+
+    std::fs::remove_file(folder.join("favorites.tsv")).ok();
+    std::fs::remove_file(folder.join("settings.conf")).ok();
+    std::fs::remove_dir(&folder).ok();
+}
+fn action_shell(
+    platform: FakePlatform,
+    chat: Arc<FakeChat>,
+    settings_path: std::path::PathBuf,
+) -> Shell<FakePlatform> {
+    Shell::with_llm(
+        platform,
+        configured_settings(),
+        Some(settings_path),
+        LlmServices {
+            client: chat,
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+    )
+}
+
+fn action_temp_folder(name: &str) -> std::path::PathBuf {
+    let folder =
+        std::env::temp_dir().join(format!("toolkit-e2e-actions-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+#[test]
+fn an_uploaded_svg_is_accepted_and_an_invalid_file_is_rejected_with_a_message() {
+    let folder = action_temp_folder("svg");
+    let settings_path = folder.join("settings.conf");
+    let icon_path = folder.join("custom-icon.svg");
+    std::fs::write(
+        &icon_path,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="M2 12h20" stroke="#000" stroke-width="2"/></svg>"##,
+    )
+    .unwrap();
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    platform.picked_svg = Some(icon_path.clone());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path.clone(),
+    );
+    let actions_path = folder.join("actions.tsv");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::NewAction);
+    shell.handle(ShellEvent::ActionSvgUpload);
+
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::WriteInstruction)
+    );
+    assert_eq!(
+        shell.platform().action_editor_icon,
+        Some(toolkit::actions::ActionIcon::Svg(icon_path.clone()))
+    );
+
+    shell.handle(ShellEvent::ActionCreated {
+        name: "Line".to_string(),
+        instruction: "Explain the following text.".to_string(),
+    });
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_actions.last().map(String::as_str),
+        Some("Line")
+    );
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        text.contains(&format!("svg:{}\tLine", icon_path.to_string_lossy())),
+        "{text}"
+    );
+
+    let invalid_path = folder.join("broken.svg");
+    std::fs::write(&invalid_path, "not an svg").unwrap();
+    shell.handle(ShellEvent::NewAction);
+    shell.platform_mut().picked_svg = Some(invalid_path);
+    shell.handle(ShellEvent::ActionSvgUpload);
+
+    assert!(
+        shell.platform().action_editor_visible,
+        "an invalid file keeps the editor open"
+    );
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::ChooseIcon),
+        "an invalid file never advances to step 2"
+    );
+    let error = shell
+        .platform()
+        .action_editor_errors
+        .last()
+        .expect("a clear rejection message");
+    assert!(error.to_lowercase().contains("svg"), "{error}");
+    assert_eq!(
+        std::fs::read_to_string(&actions_path)
+            .expect("actions file")
+            .lines()
+            .count(),
+        4,
+        "the invalid file created nothing"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn creating_an_action_from_the_popup_takes_two_steps_and_it_appears_in_the_popup() {
+    let folder = action_temp_folder("create");
+    let settings_path = folder.join("settings.conf");
+    let actions_path = folder.join("actions.tsv");
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path,
+    );
+
+    assert!(actions_path.exists(), "the first run seeds the Actions");
+    let seeded = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(seeded.contains("Listen"), "{seeded}");
+    assert!(seeded.contains("Summarize"), "{seeded}");
+    assert!(seeded.contains("Translate"), "{seeded}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
+
+    shell.handle(ShellEvent::NewAction);
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the editor replaces the Popup"
+    );
+    assert!(shell.platform().action_editor_visible);
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::ChooseIcon),
+        "step 1 is the icon choice"
+    );
+
+    shell.handle(ShellEvent::ActionIconChosen("sparkles".to_string()));
+
+    assert_eq!(
+        shell.platform().action_editor_step,
+        Some(toolkit::actions::EditorStep::WriteInstruction),
+        "step 2 writes the instruction"
+    );
+    assert_eq!(
+        shell.platform().action_editor_icon,
+        Some(toolkit::actions::ActionIcon::Builtin(
+            "sparkles".to_string()
+        ))
+    );
+
+    shell.handle(ShellEvent::ActionCreated {
+        name: "Rewrite".to_string(),
+        instruction: "Rewrite the following text formally.".to_string(),
+    });
+
+    assert!(!shell.platform().action_editor_visible);
+    assert!(
+        shell.platform().popup_visible,
+        "the Popup reopens so the new Action can be used"
+    );
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate", "Rewrite"]
+    );
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        text.contains("llm\tbuiltin:sparkles\tRewrite\tRewrite the following text formally."),
+        "{text}"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_restart() {
+    let folder = action_temp_folder("edit-delete");
+    let settings_path = folder.join("settings.conf");
+    let actions_path = folder.join("actions.tsv");
+    let chat = FakeChat::new(FakeAnswer::Reply("One sentence."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A selected paragraph.".to_string());
+    let mut shell = action_shell(platform, chat.clone(), settings_path.clone());
+
+    shell.handle(ShellEvent::Settings);
+    assert_eq!(
+        shell.platform().actions_shown,
+        toolkit::actions::shipped_actions()
+    );
+
+    shell.handle(ShellEvent::ActionInstructionEdited {
+        index: 1,
+        instruction: "Summarize in one sentence.".to_string(),
+    });
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(text.contains("Summarize in one sentence."), "{text}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(1));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+    let calls = chat.calls();
+    assert!(
+        calls
+            .last()
+            .expect("a call")
+            .2
+            .contains("Summarize in one sentence."),
+        "the edited instruction is used without a restart: {:?}",
+        calls.last().unwrap().2
+    );
+
+    shell.handle(ShellEvent::ActionRemoved(0));
+
+    let shown = &shell.platform().actions_shown;
+    assert_eq!(
+        shown.len(),
+        2,
+        "a built-in Action is removable like a user Action"
+    );
+    assert_eq!(shown[0].name, "Summarize");
+    assert_eq!(shown[0].instruction, "Summarize in one sentence.");
+    assert_eq!(shown[1].name, "Translate");
+    let text = std::fs::read_to_string(&actions_path).expect("actions file");
+    assert!(
+        !text.contains("Listen"),
+        "the deletion is persisted: {text}"
+    );
+    assert!(text.contains("Summarize in one sentence."), "{text}");
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
+
+    let mut restarted_platform = FakePlatform::new();
+    restarted_platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut restarted = action_shell(
+        restarted_platform,
+        FakeChat::new(FakeAnswer::Reply("Still edited.")),
+        settings_path,
+    );
+    restarted.handle(ShellEvent::SelectedTextHotkey);
+    assert_eq!(
+        restarted.platform().popup_actions,
+        ["Summarize", "Translate"],
+        "the edited and pruned list survives a restart"
+    );
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
+    let folder = action_temp_folder("settings-dismiss");
+    let settings_path = folder.join("settings.conf");
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = action_shell(
+        platform,
+        FakeChat::new(FakeAnswer::Reply("done")),
+        settings_path,
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::Settings);
+    assert!(
+        !shell.platform().popup_visible,
+        "Settings and the Popup are separate surfaces"
+    );
+
+    shell.handle(ShellEvent::ActionRemoved(0));
+    assert!(
+        !shell.platform().popup_visible,
+        "removing an Action never re-opens a stale Popup"
+    );
+    assert_eq!(shell.platform().actions_shown.len(), 2);
+
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+#[test]
+fn listen_stays_a_placeholder_and_never_calls_the_llm() {
+    let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the Popup closes on Listen"
+    );
+    assert!(
+        !shell.platform().result_visible,
+        "Listen is still the ticket 06 placeholder"
+    );
+    assert!(chat.calls().is_empty(), "Listen is not an LLM Action");
+}
+
+#[test]
+fn dragging_over_selectable_text_shows_the_loupe_at_the_cursor() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Some selectable text".to_string());
+    platform.dragging = true;
+    platform.cursor = Point { x: 240, y: 180 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.poll();
+
+    assert!(
+        shell.platform().loupe_visible,
+        "the Loupe follows a text drag"
+    );
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 240, y: 180 })
+    );
+
+    shell.platform_mut().cursor = Point { x: 310, y: 205 };
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 310, y: 205 }),
+        "the magnified view follows the cursor"
+    );
+}
+
+#[test]
+fn dragging_files_or_in_a_game_shows_no_loupe() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::NoSelection;
+    platform.cursor = Point { x: 240, y: 180 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.poll();
+    assert!(
+        !shell.platform().loupe_visible,
+        "Selection mode armed but no drag yet"
+    );
+
+    shell.platform_mut().dragging = true;
+    shell.poll();
+    assert!(
+        !shell.platform().loupe_visible,
+        "a file or game drag has no selectable text"
+    );
+}
+
+#[test]
+fn the_loupe_hotkey_toggles_the_loupe_and_escape_turns_it_off() {
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 100, y: 200 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    assert!(shell.platform().loupe_visible, "the hotkey turns it on");
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 100, y: 200 })
+    );
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    assert!(
+        !shell.platform().loupe_visible,
+        "the same hotkey turns it off"
+    );
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    assert!(shell.platform().loupe_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().loupe_visible, "Escape turns it off");
+}
+
+#[test]
+fn picking_a_color_copies_the_pixel_hex_and_hides_the_loupe() {
+    let mut platform = FakePlatform::new();
+    platform.pixel = (0x12, 0x34, 0x56);
+    platform.cursor = Point { x: 500, y: 500 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    assert_eq!(
+        shell.platform().rows[0].title,
+        "Pick a color from the screen"
+    );
+    assert_eq!(shell.platform().rows[0].action, RowAction::PickColor);
+
+    shell.handle(ShellEvent::Activate(0));
+    shell.poll();
+
+    assert!(shell.platform().picker, "the color picker is armed");
+    assert!(
+        shell.platform().loupe_visible,
+        "the picker reuses the magnified area"
+    );
+    assert!(
+        shell.platform().loupe_readout,
+        "the crosshair readout is shown"
+    );
+    assert!(!shell.platform().bar_visible, "the Bar closes to pick");
+
+    shell.platform_mut().click = Some(Point { x: 700, y: 420 });
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().copied,
+        ["#123456"],
+        "the exact pixel HEX is copied"
+    );
+    assert!(!shell.platform().loupe_visible);
+    assert!(!shell.platform().picker);
+}
+
+#[test]
+fn escape_cancels_color_picking_without_copying() {
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+    shell.poll();
+    assert!(shell.platform().picker);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+
+    assert!(shell.platform().copied.is_empty(), "Escape copies nothing");
+    assert!(!shell.platform().picker);
+    assert!(!shell.platform().loupe_visible);
 }

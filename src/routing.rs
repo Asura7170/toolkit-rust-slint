@@ -2,10 +2,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use crate::calculator;
 use crate::library::{Library, LibraryProvider};
 use crate::settings::Keywords;
-use crate::{colors, emoji, timer};
+use crate::{calculator, colors, emoji, timer};
 
 /// A typed Bar mode, reached by its keyword followed by a space.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -56,12 +55,13 @@ pub enum RowAction {
     Copy(String),
     /// Opens the target, records it in Recents and hides the Bar.
     Open(LaunchTarget),
-    /// Not wired yet; tickets 04 and 05 plug in the real action.
     /// Inserts the text into the foreground app, or copies it if that fails.
     Insert(String),
     /// Starts a Timer for the given number of seconds.
     StartTimer(u64),
-    /// Not wired yet; tickets 03 and 04 plug in the real action.
+    /// Starts the color picker: click copies the pixel HEX.
+    PickColor,
+    /// Not wired yet; ticket 04 plugs in the real action.
     Stub,
 }
 
@@ -72,9 +72,10 @@ pub struct Row {
     pub title: String,
     pub subtitle: String,
     pub action: RowAction,
-    pub icon: Option<IconSource>,
     /// The color a Color row shows as a swatch.
     pub swatch: Option<(u8, u8, u8)>,
+    /// Where the row icon comes from, when it has one.
+    pub icon: Option<IconSource>,
 }
 
 impl Row {
@@ -84,8 +85,8 @@ impl Row {
             title: title.into(),
             subtitle: subtitle.to_string(),
             action,
-            icon: None,
             swatch: None,
+            icon: None,
         }
     }
 
@@ -111,13 +112,13 @@ pub trait ResultProvider {
         Vec::new()
     }
 
-    /// Rows the empty Bar lists before anything is typed.
-    fn idle(&self) -> Vec<Row> {
+    /// Rows while this provider's mode is active; global results are suppressed.
+    fn mode_rows(&self, _query: &str) -> Vec<Row> {
         Vec::new()
     }
 
-    /// Rows while this provider's mode is active; global results are suppressed.
-    fn mode_rows(&self, _query: &str) -> Vec<Row> {
+    /// Rows the empty Bar lists before anything is typed.
+    fn idle(&self) -> Vec<Row> {
         Vec::new()
     }
 }
@@ -162,17 +163,24 @@ impl ResultProvider for Colors {
     }
 
     fn mode_rows(&self, query: &str) -> Vec<Row> {
-        colors::search(query, 8)
-            .into_iter()
-            .map(|hit| {
-                let subtitle = if hit.name == hit.hex {
-                    "Copy HEX".to_string()
-                } else {
-                    format!("{}  Copy HEX", hit.hex)
-                };
-                color_row(&hit.name, &hit.hex, &subtitle)
-            })
-            .collect()
+        let mut rows = Vec::new();
+        if query.trim().is_empty() {
+            rows.push(Row::new(
+                RowKind::Color,
+                "Pick a color from the screen",
+                "Click copies HEX",
+                RowAction::PickColor,
+            ));
+        }
+        rows.extend(colors::search(query, 8).into_iter().map(|hit| {
+            let subtitle = if hit.name == hit.hex {
+                "Copy HEX".to_string()
+            } else {
+                format!("{}  Copy HEX", hit.hex)
+            };
+            color_row(&hit.name, &hit.hex, &subtitle)
+        }));
+        rows
     }
 }
 
@@ -300,7 +308,7 @@ impl Router {
         }
     }
 
-    /// The resident Router: the real inventory plus the pure providers.
+    /// The resident Router: the real inventory, colors, Timers, calculator and emoji.
     pub fn with_library(keywords: Keywords, library: Rc<RefCell<Library>>) -> Self {
         Self::with_providers(
             keywords,
@@ -567,19 +575,24 @@ mod tests {
     }
 
     #[test]
-    fn a_mode_with_no_query_shows_no_rows_and_no_global_mixing() {
+    fn a_mode_with_no_query_shows_only_its_own_rows() {
         let router = default_router();
 
         for (query, mode) in [
             ("1 ", Mode::Calculator),
             ("e ", Mode::Emoji),
-            ("c ", Mode::Color),
             ("t ", Mode::Timer),
         ] {
             let routed = router.route(query);
             assert_eq!(routed.mode, Some(mode), "{query}");
             assert!(routed.rows.is_empty(), "{query}");
         }
+
+        let color = router.route("c ");
+        assert_eq!(color.mode, Some(Mode::Color));
+        assert_eq!(color.rows.len(), 1, "no global results are mixed in");
+        assert_eq!(color.rows[0].title, "Pick a color from the screen");
+        assert_eq!(color.rows[0].action, RowAction::PickColor);
     }
 
     #[test]
