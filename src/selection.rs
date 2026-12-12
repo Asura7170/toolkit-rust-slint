@@ -12,6 +12,25 @@ pub struct Point {
     pub y: i32,
 }
 
+/// A rectangle in physical screen pixels: the Popup window's bounds,
+/// against which an outside press is judged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScreenRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl ScreenRect {
+    pub fn contains(&self, point: Point) -> bool {
+        point.x >= self.x
+            && point.x < self.x.saturating_add(self.width as i32)
+            && point.y >= self.y
+            && point.y < self.y.saturating_add(self.height as i32)
+    }
+}
+
 /// An opaque handle to the window that owns a selection, for Replace.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target(pub isize);
@@ -133,6 +152,12 @@ pub trait SelectionProbe {
     /// One finished double-click, if any: a double-clicked word raises
     /// the automatic Popup at once, without the keyboard settle.
     fn take_double_click(&mut self) -> Option<Point> {
+        None
+    }
+    /// One left press since the last poll, if any: the automatic Popup
+    /// dismisses on a press outside its bounds (it never takes focus, so
+    /// focus loss cannot dismiss it). The focused legacy Popup ignores it.
+    fn take_mouse_press(&mut self) -> Option<Point> {
         None
     }
     fn escape_pressed(&self) -> bool {

@@ -86,6 +86,9 @@ static RELEASE_Y: AtomicI32 = AtomicI32::new(0);
 static DOUBLE_CLICKED: AtomicBool = AtomicBool::new(false);
 static DOUBLE_X: AtomicI32 = AtomicI32::new(0);
 static DOUBLE_Y: AtomicI32 = AtomicI32::new(0);
+static PRESSED: AtomicBool = AtomicBool::new(false);
+static PRESS_X: AtomicI32 = AtomicI32::new(0);
+static PRESS_Y: AtomicI32 = AtomicI32::new(0);
 static DOUBLE_DOWN: AtomicBool = AtomicBool::new(false);
 static LAST_DOWN_TICK: AtomicU64 = AtomicU64::new(0);
 static PICKER: AtomicBool = AtomicBool::new(false);
@@ -129,6 +132,7 @@ impl WindowsSelection {
             DRAGGING.store(false, Ordering::Release);
             RELEASED.store(false, Ordering::Release);
             DOUBLE_CLICKED.store(false, Ordering::Release);
+            PRESSED.store(false, Ordering::Release);
         }
         self.sync_hook();
     }
@@ -182,6 +186,7 @@ impl WindowsSelection {
             DRAGGING.store(false, Ordering::Release);
             RELEASED.store(false, Ordering::Release);
             DOUBLE_CLICKED.store(false, Ordering::Release);
+            PRESSED.store(false, Ordering::Release);
             let hook = unsafe {
                 SetWindowsHookExW(
                     WH_MOUSE_LL,
@@ -341,6 +346,17 @@ impl SelectionProbe for WindowsSelection {
         self.take_double_click()
     }
 
+    fn take_mouse_press(&mut self) -> Option<Point> {
+        if PRESSED.swap(false, Ordering::AcqRel) {
+            Some(Point {
+                x: PRESS_X.load(Ordering::Acquire),
+                y: PRESS_Y.load(Ordering::Acquire),
+            })
+        } else {
+            None
+        }
+    }
+
     fn take_selection_release(&mut self) -> Option<Point> {
         if RELEASED.swap(false, Ordering::AcqRel) {
             Some(Point {
@@ -391,6 +407,9 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
             );
             DOWN_X.store(info.pt.x, Ordering::Release);
             DOWN_Y.store(info.pt.y, Ordering::Release);
+            PRESS_X.store(info.pt.x, Ordering::Release);
+            PRESS_Y.store(info.pt.y, Ordering::Release);
+            PRESSED.store(true, Ordering::Release);
             DRAGGING.store(true, Ordering::Release);
         } else if message == WM_LBUTTONUP {
             if DRAGGING.swap(false, Ordering::AcqRel) {
