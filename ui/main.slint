@@ -1611,14 +1611,14 @@ export component ActionEditor inherits Window {
     }
 }
 
-export component CaptureOverlay inherits Window {
+export component CaptureSurface inherits Window {
     title: "Capture";
     no-frame: true;
     always-on-top: true;
     background: #000000;
     forward-focus: key-scope;
 
-    in property <image> screenshot;
+    in property <image> image;
     in-out property <length> start-x: 0px;
     in-out property <length> start-y: 0px;
     in-out property <length> end-x: 0px;
@@ -1634,7 +1634,7 @@ export component CaptureOverlay inherits Window {
     property <length> bottom: root.start-y > root.end-y ? root.start-y : root.end-y;
 
     Image {
-        source: root.screenshot;
+        source: root.image;
         width: parent.width;
         height: parent.height;
         image-fit: fill;

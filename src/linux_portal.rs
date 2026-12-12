@@ -383,7 +383,7 @@ async fn run_portal_shortcuts(
 /// Asks the Screenshot portal to let the user delimit a Capture on a
 /// background thread; the Capture (or a notice) arrives as a shell event.
 #[cfg(target_os = "linux")]
-pub fn spawn_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
+pub fn spawn_capture_request(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
     spawn_portal_thread(move || {
         let Ok(runtime) = tokio::runtime::Runtime::new() else {
             let _ = events.send(ShellEvent::Notice(format!(
@@ -392,12 +392,12 @@ pub fn spawn_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) -> bool {
             )));
             return;
         };
-        runtime.block_on(run_screenshot(events));
+        runtime.block_on(run_capture_request(events));
     })
 }
 
 #[cfg(target_os = "linux")]
-async fn run_screenshot(events: std::sync::mpsc::Sender<ShellEvent>) {
+async fn run_capture_request(events: std::sync::mpsc::Sender<ShellEvent>) {
     use ashpd::desktop::screenshot::Screenshot;
 
     let describe = |error: ashpd::Error| error.to_string();
