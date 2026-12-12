@@ -62,11 +62,11 @@ pub struct ShortcutPlan {
 }
 
 /// The shortcuts to bind for the configured chords, plus one refusal
-/// notice per chord that cannot be bound. The Bar (Alt+Space) always
-/// binds; the dedicated double-press chord binds only while the Popup
+/// notice per chord that cannot be bound. The configured Bar chord
+/// always binds; the dedicated double-press chord binds only while the Popup
 /// sequence is enabled, is never Ctrl+C, and never duplicates another.
 pub fn shortcut_plan(hotkeys: &Hotkeys, sequences: &Sequences) -> (Vec<ShortcutPlan>, Vec<String>) {
-    let bar_chord = Chord::parse("Alt+Space").expect("Alt+Space parses");
+    let bar_chord = hotkeys.bar.clone();
     let mut plan = vec![ShortcutPlan {
         id: BAR_SHORTCUT_ID,
         trigger: portal_trigger(&bar_chord),
@@ -500,6 +500,17 @@ mod tests {
         assert!(event_for_shortcut("ctrl-c").is_none());
         assert!(event_for_shortcut("double-press").is_none());
         assert!(event_for_portal_id(99).is_none());
+    }
+
+    #[test]
+    fn the_plan_binds_the_configured_bar_chord() {
+        let hotkeys = Hotkeys {
+            bar: Chord::parse("Ctrl+Alt+B").expect("chord"),
+            ..Hotkeys::default()
+        };
+        let (plan, _) = shortcut_plan(&hotkeys, &Sequences::default());
+        assert_eq!(plan[0].id, "bar");
+        assert_eq!(plan[0].trigger, "CTRL+ALT+b");
     }
 
     #[test]

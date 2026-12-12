@@ -111,7 +111,7 @@ struct ScreenCapture {
     capture: Capture,
 }
 
-/// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
+/// Slint-backed platform: the Bar, Settings and tray windows plus the Bar hotkey.
 pub struct Desktop {
     bar: Bar,
     popup: Popup,
@@ -382,6 +382,7 @@ impl Desktop {
             dispatch(
                 &weak,
                 ShellEvent::HotkeysChanged {
+                    bar: hotkeys.bar.to_string(),
                     selection_mode: hotkeys.selection_mode.to_string(),
                     selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
@@ -669,10 +670,12 @@ impl ShellPlatform for Desktop {
 
         let manager =
             GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-        let bar = HotKey::new(Some(Modifiers::ALT), Code::Space);
+        let bar = chord_hotkey(&hotkeys.bar).ok_or_else(|| {
+            format!("Bar {} is not a supported key", hotkeys.bar.to_text())
+        })?;
         manager
             .register(bar)
-            .map_err(|error| format!("Alt+Space: {error}"))?;
+            .map_err(|error| format!("Bar {}: {error}", hotkeys.bar.to_text()))?;
         let mut ids = HotkeyIds {
             bar: bar.id(),
             selection_mode: None,
@@ -1297,6 +1300,8 @@ impl ShellPlatform for Desktop {
             .set_timer_keyword(keywords.timer.as_str().into());
         self.settings
             .set_capture_keyword(keywords.capture.as_str().into());
+        self.settings
+            .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
         self.settings
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings

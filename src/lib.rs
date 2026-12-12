@@ -249,6 +249,7 @@ pub enum ShellEvent {
     KeywordsChanged(Keywords),
     /// The global hotkeys were edited in Settings.
     HotkeysChanged {
+        bar: String,
         selection_mode: String,
         selected_text: String,
         capture: String,
@@ -700,6 +701,7 @@ impl<P: ShellPlatform> Shell<P> {
                 self.save_settings();
             }
             ShellEvent::HotkeysChanged {
+                bar,
                 selection_mode,
                 selected_text,
                 capture,
@@ -707,12 +709,14 @@ impl<P: ShellPlatform> Shell<P> {
                 double_press,
             } => {
                 let (
+                    Some(bar),
                     Some(selection_mode),
                     Some(selected_text),
                     Some(capture),
                     Some(loupe),
                     Some(double_press),
                 ) = (
+                    Chord::parse(&bar),
                     Chord::parse(&selection_mode),
                     Chord::parse(&selected_text),
                     Chord::parse(&capture),
@@ -724,6 +728,7 @@ impl<P: ShellPlatform> Shell<P> {
                     return;
                 };
                 let hotkeys = Hotkeys {
+                    bar,
                     selection_mode,
                     selected_text,
                     capture,
