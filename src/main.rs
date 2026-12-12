@@ -1,20 +1,32 @@
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use global_hotkey::{GlobalHotKeyEvent, HotKeyState};
 use toolkit::desktop::Desktop;
+use toolkit::llm::{CredentialStore, UreqChatClient, WindowsCredentials};
 use toolkit::settings::Settings;
-use toolkit::{Shell, ShellEvent};
+use toolkit::{LlmServices, Shell, ShellEvent};
 
 fn main() -> Result<(), slint::PlatformError> {
     let desktop = Desktop::new()?;
     let settings_path = Settings::default_path();
     let settings = Settings::load(&settings_path);
-    let shell = Rc::new(RefCell::new(Shell::with_settings(
+    let credentials = WindowsCredentials::new();
+    let api_key = credentials.get().unwrap_or_else(|error| {
+        eprintln!("could not read the API key: {error}");
+        None
+    });
+    let shell = Rc::new(RefCell::new(Shell::with_llm(
         desktop,
         settings,
         Some(settings_path),
+        LlmServices {
+            client: Arc::new(UreqChatClient::new(Duration::from_secs(15))),
+            credentials: Box::new(credentials),
+            api_key,
+        },
     )));
     shell.borrow().platform().wire(Rc::downgrade(&shell));
 
@@ -39,6 +51,9 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(shell) = weak.upgrade() {
                     shell.borrow_mut().handle(ShellEvent::Tick);
                 }
+            }
+            if let Some(shell) = weak.upgrade() {
+                shell.borrow_mut().poll();
             }
         },
     );

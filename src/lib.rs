@@ -3,6 +3,7 @@ slint::include_modules!();
 pub mod calculator;
 pub mod desktop;
 pub mod library;
+pub mod llm;
 pub mod programs;
 pub mod routing;
 pub mod settings;
@@ -13,7 +14,11 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use library::{Favorites, Library, LibraryItem};
-use routing::{LaunchTarget, Router, Row, RowAction};
+use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::Arc;
+
+use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use settings::Keywords;
 
 /// A rectangle of the primary monitor that is free for windows, in physical pixels.
@@ -33,6 +38,23 @@ pub fn top_center_position(work_area: WorkArea, window_width: u32) -> (i32, i32)
     )
 }
 
+/// The LLM services the shell uses: HTTP client, key store and the key loaded at start.
+pub struct LlmServices {
+    pub client: Arc<dyn ChatClient>,
+    pub credentials: Box<dyn CredentialStore>,
+    pub api_key: Option<String>,
+}
+
+impl Default for LlmServices {
+    fn default() -> Self {
+        Self {
+            client: Arc::new(llm::UnconfiguredClient),
+            credentials: Box::new(llm::NoCredentials),
+            api_key: None,
+        }
+    }
+}
+
 /// The platform services the resident shell needs; tests replace them with fakes.
 pub trait ShellPlatform {
     fn register_hotkey(&mut self) -> Result<(), String>;
@@ -46,7 +68,8 @@ pub trait ShellPlatform {
     fn display_results(&mut self, rows: &[Row], selected: usize);
     /// Copies the text to the Clipboard.
     fn copy_text(&mut self, text: &str);
-    fn show_settings(&mut self, keywords: &Keywords);
+    fn show_settings(&mut self, settings: &settings::Settings);
+    fn show_llm_status(&mut self, text: &str);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -82,6 +105,18 @@ pub enum ShellEvent {
     KeywordsChanged(Keywords),
     /// The resident tick: foreground-window tracking and download refreshes.
     Tick,
+    /// The LLM endpoint, model and key were saved from Settings.
+    LlmSaved {
+        endpoint: String,
+        model: String,
+        api_key: String,
+    },
+    /// The Test button was pressed in Settings.
+    LlmTest,
+    /// The background chat request finished.
+    AiAnswered(Result<String, LlmError>),
+    /// The background Test request finished.
+    LlmTested(Result<String, LlmError>),
     /// Quit was requested from the tray.
     Quit,
 }
@@ -96,6 +131,12 @@ pub struct Shell<P: ShellPlatform> {
     rows: Vec<Row>,
     query: String,
     last_foreground: Option<PathBuf>,
+    last_query: String,
+    api_key: Option<String>,
+    client: Arc<dyn ChatClient>,
+    credentials: Box<dyn CredentialStore>,
+    pending_ask: Option<Receiver<Result<String, LlmError>>>,
+    pending_test: Option<Receiver<Result<String, LlmError>>>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -104,9 +145,18 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     pub fn with_settings(
+        platform: P,
+        settings: settings::Settings,
+        settings_path: Option<PathBuf>,
+    ) -> Self {
+        Self::with_llm(platform, settings, settings_path, LlmServices::default())
+    }
+
+    pub fn with_llm(
         mut platform: P,
         settings: settings::Settings,
         settings_path: Option<PathBuf>,
+        llm: LlmServices,
     ) -> Self {
         if let Err(error) = platform.register_hotkey() {
             eprintln!("the Alt+Space hotkey is unavailable: {error}");
@@ -126,6 +176,12 @@ impl<P: ShellPlatform> Shell<P> {
             rows: Vec::new(),
             query: String::new(),
             last_foreground: None,
+            last_query: String::new(),
+            api_key: llm.api_key,
+            client: llm.client,
+            credentials: llm.credentials,
+            pending_ask: None,
+            pending_test: None,
         }
     }
 
@@ -136,6 +192,7 @@ impl<P: ShellPlatform> Shell<P> {
                     self.platform.hide_bar();
                 } else {
                     self.query.clear();
+                    self.last_query.clear();
                     self.platform.clear_query();
                     self.platform.show_bar();
                     let (width, _) = self.platform.bar_size();
@@ -155,11 +212,12 @@ impl<P: ShellPlatform> Shell<P> {
                 if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 }
-                self.platform.show_settings(&self.settings.keywords);
+                self.platform.show_settings(&self.settings);
             }
             ShellEvent::SettingsClosed => self.platform.hide_settings(),
             ShellEvent::QueryEdited(text) => {
                 self.query = text;
+                self.last_query = self.query.trim().to_string();
                 self.display_current();
             }
             ShellEvent::Activate(index) => {
@@ -180,9 +238,14 @@ impl<P: ShellPlatform> Shell<P> {
                         self.platform.open_item(target);
                         self.platform.hide_bar();
                         self.query.clear();
+                        self.last_query.clear();
                         self.platform.clear_query();
                     }
-                    RowAction::Stub => {}
+                    RowAction::Stub => {
+                        if row.kind == RowKind::AskAi {
+                            self.ask_ai();
+                        }
+                    }
                 }
             }
             ShellEvent::KeywordsChanged(keywords) => {
@@ -204,6 +267,72 @@ impl<P: ShellPlatform> Shell<P> {
                 {
                     self.display_current();
                 }
+            }
+            ShellEvent::LlmSaved {
+                endpoint,
+                model,
+                api_key,
+            } => {
+                self.settings.llm = LlmConfig {
+                    endpoint: endpoint.trim().to_string(),
+                    model: model.trim().to_string(),
+                };
+                if let Some(path) = &self.settings_path {
+                    if let Err(error) = self.settings.save(path) {
+                        self.platform
+                            .show_llm_status(&format!("The settings could not be saved: {error}."));
+                        return;
+                    }
+                }
+                let key = api_key.trim();
+                let status = if key.is_empty() {
+                    "Saved. The API key was left unchanged.".to_string()
+                } else {
+                    match self.credentials.set(key) {
+                        Ok(()) => {
+                            self.api_key = Some(key.to_string());
+                            "Saved. The API key is stored in Windows Credential Manager."
+                                .to_string()
+                        }
+                        Err(error) => format!("The API key was not saved: {error}."),
+                    }
+                };
+                self.platform.show_llm_status(&status);
+            }
+            ShellEvent::LlmTest => self.test_llm(),
+            ShellEvent::AiAnswered(result) => {
+                let row = match result {
+                    Ok(answer) => {
+                        let answer = answer.trim().to_string();
+                        if answer.is_empty() {
+                            Row::new(
+                                RowKind::AskAi,
+                                LlmError::Failed("empty answer".to_string()).message(),
+                                "Ask AI",
+                                RowAction::Stub,
+                            )
+                        } else {
+                            Row::new(
+                                RowKind::AskAi,
+                                answer.clone(),
+                                "Copy answer",
+                                RowAction::Copy(answer),
+                            )
+                        }
+                    }
+                    Err(error) => {
+                        Row::new(RowKind::AskAi, error.message(), "Ask AI", RowAction::Stub)
+                    }
+                };
+                self.rows = vec![row];
+                self.platform.display_results(&self.rows, 0);
+            }
+            ShellEvent::LlmTested(result) => {
+                let status = match result {
+                    Ok(_) => "The endpoint answered. The API key works.".to_string(),
+                    Err(error) => error.message(),
+                };
+                self.platform.show_llm_status(&status);
             }
             ShellEvent::Quit => self.platform.quit(),
         }
@@ -237,6 +366,86 @@ impl<P: ShellPlatform> Shell<P> {
         let routed = self.router.route(&self.query);
         self.rows = routed.rows;
         self.platform.display_results(&self.rows, routed.selected);
+    }
+
+    /// Drains background request results; call from the event loop timer.
+    pub fn poll(&mut self) {
+        if let Some(receiver) = self.pending_ask.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::AiAnswered(result)),
+                Err(TryRecvError::Empty) => self.pending_ask = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+        if let Some(receiver) = self.pending_test.take() {
+            match receiver.try_recv() {
+                Ok(result) => self.handle(ShellEvent::LlmTested(result)),
+                Err(TryRecvError::Empty) => self.pending_test = Some(receiver),
+                Err(TryRecvError::Disconnected) => {}
+            }
+        }
+    }
+
+    fn ask_ai(&mut self) {
+        let question = self.last_query.trim().to_string();
+        if question.is_empty() {
+            return;
+        }
+        if let Some(issue) = self.setup_issue() {
+            self.rows = vec![Row::new(
+                RowKind::AskAi,
+                "Ask AI is not set up",
+                &issue,
+                RowAction::Stub,
+            )];
+            self.platform.display_results(&self.rows, 0);
+            return;
+        }
+
+        let config = self.settings.llm.clone();
+        let key = self.api_key.clone().expect("setup checked a key");
+        let client = Arc::clone(&self.client);
+        self.rows = vec![Row::new(
+            RowKind::AskAi,
+            "Asking...",
+            "Waiting for the endpoint",
+            RowAction::Stub,
+        )];
+        self.platform.display_results(&self.rows, 0);
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(client.chat(&config, &key, &question));
+        });
+        self.pending_ask = Some(receiver);
+    }
+
+    fn test_llm(&mut self) {
+        if let Some(issue) = self.setup_issue() {
+            self.platform.show_llm_status(&issue);
+            return;
+        }
+
+        let config = self.settings.llm.clone();
+        let key = self.api_key.clone().expect("setup checked a key");
+        let client = Arc::clone(&self.client);
+        self.platform.show_llm_status("Testing the endpoint...");
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sender.send(client.chat(&config, &key, "Hello"));
+        });
+        self.pending_test = Some(receiver);
+    }
+
+    fn setup_issue(&self) -> Option<String> {
+        if !self.settings.llm.is_configured() {
+            Some("Add the endpoint URL and model in Settings.".to_string())
+        } else if self.api_key.is_none() {
+            Some("Add the API key in Settings.".to_string())
+        } else {
+            None
+        }
     }
 
     pub fn bar_visible(&self) -> bool {
