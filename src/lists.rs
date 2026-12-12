@@ -394,11 +394,17 @@ mod tests {
 
     #[test]
     fn payloads_convert_to_entries_and_files_convert_to_nothing() {
-        let entry =
-            StoredLists::entry_from_payload(&ClipboardPayload::Text("hi".to_string())).expect("text");
+        let entry = StoredLists::entry_from_payload(&ClipboardPayload::Text("hi".to_string()))
+            .expect("text");
         assert_eq!(entry, text_entry("hi"));
-        assert_eq!(StoredLists::entry_from_payload(&ClipboardPayload::Files), None);
-        assert_eq!(StoredLists::entry_from_payload(&ClipboardPayload::Empty), None);
+        assert_eq!(
+            StoredLists::entry_from_payload(&ClipboardPayload::Files),
+            None
+        );
+        assert_eq!(
+            StoredLists::entry_from_payload(&ClipboardPayload::Empty),
+            None
+        );
 
         let image = StoredLists::entry_from_payload(&ClipboardPayload::Image {
             width: 1,
@@ -452,8 +458,12 @@ mod tests {
         use crate::routing::{Mode, ResultProvider};
         use std::rc::Rc;
         let lists = Rc::new(std::cell::RefCell::new(super::StoredLists::new(20, 10)));
-        lists.borrow_mut().record_clipboard(text_entry("copied text"));
-        lists.borrow_mut().record_capture(&solid(1, 1, [1, 2, 3, 255]));
+        lists
+            .borrow_mut()
+            .record_clipboard(text_entry("copied text"));
+        lists
+            .borrow_mut()
+            .record_capture(&solid(1, 1, [1, 2, 3, 255]));
 
         let clipboard = super::StoredListsProvider::new(lists.clone(), Mode::Clipboard);
         assert_eq!(clipboard.mode(), Some(Mode::Clipboard));

@@ -803,10 +803,17 @@ mod tests {
             "a substring match is not the start of the name, so Ask AI leads"
         );
         let matches = provider.matches("studio");
-        assert_eq!(matches.len(), 1, "the substring row still lists after Ask AI");
+        assert_eq!(
+            matches.len(),
+            1,
+            "the substring row still lists after Ask AI"
+        );
         assert_eq!(matches[0].title, "Visual Studio Code");
         assert!(provider.leading("visual").is_some(), "a prefix still leads");
-        assert!(provider.leading("visual studio code").is_some(), "an exact name still leads");
+        assert!(
+            provider.leading("visual studio code").is_some(),
+            "an exact name still leads"
+        );
     }
 
     #[test]

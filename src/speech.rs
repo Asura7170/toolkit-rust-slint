@@ -646,11 +646,11 @@ pub(crate) fn parse_spd_voices(output: &str) -> Vec<Voice> {
                 .take_while(|c| c.is_ascii_alphabetic())
                 .count()
                 == voice_type.len()
-                - voice_type
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_ascii_digit())
-                    .count()
+                    - voice_type
+                        .chars()
+                        .rev()
+                        .take_while(|c| c.is_ascii_digit())
+                        .count()
             && !name.is_empty();
         if !looks_like_type {
             return vec![default_local_voice()];
@@ -1027,12 +1027,21 @@ mod tests {
         let listing = "English (US)                         male1\nEnglish (GB)                         female1\n";
         let voices = parse_spd_voices(listing);
         assert_eq!(voices.len(), 2);
-        assert_eq!((voices[0].id.as_str(), voices[0].name.as_str()), ("male1", "English (US)"));
-        assert_eq!((voices[1].id.as_str(), voices[1].name.as_str()), ("female1", "English (GB)"));
+        assert_eq!(
+            (voices[0].id.as_str(), voices[0].name.as_str()),
+            ("male1", "English (US)")
+        );
+        assert_eq!(
+            (voices[1].id.as_str(), voices[1].name.as_str()),
+            ("female1", "English (GB)")
+        );
         for garbage in ["", "male1\n", "no voices here at all today\n"] {
             let voices = parse_spd_voices(garbage);
             assert_eq!(voices.len(), 1, "{garbage:?}");
-            assert_eq!(voices[0].id, "", "the single default voice needs no voice type");
+            assert_eq!(
+                voices[0].id, "",
+                "the single default voice needs no voice type"
+            );
         }
     }
 
