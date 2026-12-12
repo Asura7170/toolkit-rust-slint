@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 
 use crate::routing::{IconSource, LaunchTarget};
 
@@ -87,17 +89,24 @@ pub fn scan() -> Vec<Program> {
     merge(groups)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn scan() -> Vec<Program> {
+    crate::linux_programs::scan()
+}
+
+#[cfg(all(not(windows), not(target_os = "linux")))]
 pub fn scan() -> Vec<Program> {
     Vec::new()
 }
 
+#[cfg(windows)]
 fn scan_shortcuts(directory: &Path) -> Vec<Program> {
     let mut programs = Vec::new();
     collect_shortcuts(directory, &mut programs);
     programs
 }
 
+#[cfg(windows)]
 fn collect_shortcuts(directory: &Path, programs: &mut Vec<Program>) {
     let Ok(entries) = std::fs::read_dir(directory) else {
         return;
