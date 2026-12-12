@@ -44,7 +44,9 @@ use library::{Favorite, Favorites, Library, LibraryItem};
 use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
-use selection::{ClipboardPayload, CurrentSelection, Point, SelectionProbe, Target, UiaRead};
+use selection::{
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Target, UiaRead,
+};
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
 
@@ -126,6 +128,11 @@ pub trait ShellPlatform: SelectionProbe {
     fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point, activate: bool);
     fn hide_popup(&mut self);
     fn popup_visible(&self) -> bool;
+    /// Physical bounds of the Popup window for outside-press dismissal.
+    /// None when the platform reports none: a press then never dismisses.
+    fn popup_bounds(&self) -> Option<ScreenRect> {
+        None
+    }
     /// Shows the Action editor at the given step, previewing the chosen icon.
     fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>);
     fn show_action_editor_error(&mut self, text: &str);
@@ -409,6 +416,9 @@ pub struct Shell<P: ShellPlatform> {
     /// The selection the automatic Popup currently belongs to; a settled
     /// keyboard candidate equal to it never re-raises the Popup.
     auto_shown: Option<(String, Option<Point>)>,
+    /// True while the shown Popup is the automatic, never-focused one:
+    /// only then does an outside press dismiss it by polling.
+    auto_popup_open: bool,
     inflight: Option<PendingSelection>,
     actions: Vec<Action>,
     editor_icon: Option<ActionIcon>,
@@ -579,6 +589,7 @@ impl<P: ShellPlatform> Shell<P> {
             pending: None,
             auto_candidate: None,
             auto_shown: None,
+            auto_popup_open: false,
             inflight: None,
             actions,
             editor_icon: None,
@@ -681,6 +692,7 @@ impl<P: ShellPlatform> Shell<P> {
                 }
                 self.pending_capture = Some(capture);
                 let entries = self.capture_popup_entries();
+                self.auto_popup_open = false;
                 self.platform.show_popup(&entries, false, at, true);
             }
             ShellEvent::LoupeHotkey => self.toggle_standalone_loupe(),
@@ -1449,6 +1461,22 @@ impl<P: ShellPlatform> Shell<P> {
     /// selection that stopped changing for the settle interval. The
     /// platform query is read-only — never mid-drag, never a copy.
     fn poll_auto_popup(&mut self) {
+        // A press outside the automatic Popup dismisses it: the Popup never
+        // took focus, so focus loss (the legacy path) can never fire for it.
+        // Every press is drained here, Popup or not, so the press that
+        // started a selection drag cannot dismiss the Popup it raises.
+        let press = self.platform.take_mouse_press();
+        if self.auto_popup_open
+            && self.platform.popup_visible()
+            && press.is_some_and(|point| {
+                self.platform
+                    .popup_bounds()
+                    .is_some_and(|bounds| !bounds.contains(point))
+            })
+        {
+            self.dismiss_popup();
+            return;
+        }
         if self.platform.popup_visible() && self.platform.escape_pressed() {
             self.dismiss_popup();
             return;
@@ -1526,6 +1554,7 @@ impl<P: ShellPlatform> Shell<P> {
             seen: AUTO_SETTLE_POLLS,
         });
         self.auto_shown = Some((text, current.end));
+        self.auto_popup_open = true;
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, false);
     }
@@ -1656,6 +1685,7 @@ impl<P: ShellPlatform> Shell<P> {
         self.pending_capture = None;
         self.auto_candidate = None;
         self.auto_shown = None;
+        self.auto_popup_open = false;
         let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
         self.platform.show_popup(&entries, true, point, true);
     }
@@ -1720,6 +1750,7 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     fn dismiss_popup(&mut self) {
+        self.auto_popup_open = false;
         self.platform.hide_popup();
         self.auto_candidate = None;
         self.pending = None;
@@ -1834,6 +1865,7 @@ impl<P: ShellPlatform> Shell<P> {
     fn reopen_popup(&mut self) {
         if let Some(pending) = &self.pending {
             let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
+            self.auto_popup_open = false;
             self.platform
                 .show_popup(&entries, true, pending.point, true);
         }

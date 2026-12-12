@@ -11,7 +11,7 @@ use toolkit::ocr::{Models, OcrEngine, OcrError, OcrModel};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
 use toolkit::selection::{
-    ClipboardPayload, CurrentSelection, Point, SelectionProbe, Surface, Target, UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target, UiaRead,
 };
 use toolkit::settings::{Keywords, Settings};
 use toolkit::speech::{ProviderKind, Speaker, SpeechBackend, SpeechEngine, SpeechSettings, Voice};
@@ -107,6 +107,8 @@ struct FakePlatform {
     current: Option<CurrentSelection>,
     current_calls: Cell<usize>,
     auto_watch: Vec<bool>,
+    press: Option<Point>,
+    popup_bounds: Option<ScreenRect>,
 }
 
 impl FakePlatform {
@@ -203,6 +205,8 @@ impl FakePlatform {
             current: None,
             current_calls: Cell::new(0),
             auto_watch: Vec::new(),
+            press: None,
+            popup_bounds: None,
         }
     }
 
@@ -324,6 +328,10 @@ impl ShellPlatform for FakePlatform {
 
     fn popup_visible(&self) -> bool {
         self.popup_visible
+    }
+
+    fn popup_bounds(&self) -> Option<ScreenRect> {
+        self.popup_bounds
     }
 
     fn show_loupe(&mut self, at: Point, readout: bool) -> bool {
@@ -602,6 +610,10 @@ impl SelectionProbe for FakePlatform {
 
     fn take_double_click(&mut self) -> Option<Point> {
         self.double_click.take()
+    }
+
+    fn take_mouse_press(&mut self) -> Option<Point> {
+        self.press.take()
     }
 
     fn escape_pressed(&self) -> bool {
@@ -2071,6 +2083,102 @@ fn escape_by_polling_dismisses_the_automatic_popup() {
     }
     assert!(shell.platform().popup_visible, "a new selection raises it");
     assert_eq!(shell.platform().popup_point, Some(Point { x: 360, y: 280 }));
+}
+
+#[test]
+fn clicking_outside_the_automatic_popup_dismisses_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+
+    shell.platform_mut().press = Some(Point { x: 400, y: 280 });
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "a press inside the Popup leaves it open for its own click"
+    );
+
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "a press outside dismisses the automatic Popup"
+    );
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [false],
+        "dismissal never takes focus"
+    );
+
+    for _ in 0..10 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the same selection does not raise it again"
+    );
+}
+
+#[test]
+fn clicking_outside_the_legacy_popup_keeps_its_focus_loss_dismissal() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::SelectedTextHotkey);
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_activate_calls, [true]);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "polling never dismisses the focused Popup on a press"
+    );
+
+    shell.handle(ShellEvent::PopupDismissed);
+    assert!(
+        !shell.platform().popup_visible,
+        "focus loss still dismisses it"
+    );
+}
+
+#[test]
+fn a_press_before_the_automatic_popup_opens_does_not_dismiss_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+    // The press that started the selection drag, delivered with its release.
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens on release");
+
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the drag's own press was drained before the Popup opened"
+    );
 }
 
 #[test]

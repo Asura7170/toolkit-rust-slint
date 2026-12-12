@@ -86,7 +86,7 @@ use crate::routing::{IconSource, LaunchTarget};
 #[cfg(windows)]
 use crate::selection::Target;
 use crate::selection::{
-    ClipboardPayload, CurrentSelection, Point, SelectionProbe, Surface, UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, UiaRead,
 };
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 #[cfg(windows)]
@@ -1036,6 +1036,25 @@ impl ShellPlatform for Desktop {
 
     fn popup_visible(&self) -> bool {
         self.popup.window().is_visible()
+    }
+
+    fn popup_bounds(&self) -> Option<ScreenRect> {
+        if !self.popup_visible() {
+            return None;
+        }
+        let size = self.popup.window().size();
+        let mut bounds = None;
+        self.popup.window().with_winit_window(|window| {
+            if let Ok(position) = window.inner_position() {
+                bounds = Some(ScreenRect {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+        });
+        bounds
     }
 
     #[cfg(windows)]
@@ -2249,6 +2268,10 @@ impl SelectionProbe for Desktop {
 
     fn take_double_click(&mut self) -> Option<Point> {
         self.selection.take_double_click()
+    }
+
+    fn take_mouse_press(&mut self) -> Option<Point> {
+        self.selection.take_mouse_press()
     }
 
     fn escape_pressed(&self) -> bool {
