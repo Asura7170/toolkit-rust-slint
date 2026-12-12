@@ -671,9 +671,8 @@ impl ShellPlatform for Desktop {
 
         let manager =
             GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-        let bar = chord_hotkey(&hotkeys.bar).ok_or_else(|| {
-            format!("Bar {} is not a supported key", hotkeys.bar.to_text())
-        })?;
+        let bar = chord_hotkey(&hotkeys.bar)
+            .ok_or_else(|| format!("Bar {} is not a supported key", hotkeys.bar.to_text()))?;
         manager
             .register(bar)
             .map_err(|error| format!("Bar {}: {error}", hotkeys.bar.to_text()))?;

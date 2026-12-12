@@ -454,7 +454,11 @@ async fn run_pick_svg() -> Option<std::path::PathBuf> {
 
     let picked = SelectedFiles::open_file()
         .title("Choose an SVG icon")
-        .filter(FileFilter::new("SVG images").mimetype("image/svg+xml").glob("*.svg"))
+        .filter(
+            FileFilter::new("SVG images")
+                .mimetype("image/svg+xml")
+                .glob("*.svg"),
+        )
         .send()
         .await
         .ok()?

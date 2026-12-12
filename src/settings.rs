@@ -490,7 +490,10 @@ mod tests {
         let settings = Settings::from_text("bar_hotkey=Ctrl+Alt+B\n");
         assert_eq!(settings.hotkeys.bar.to_text(), "Ctrl+Alt+B");
         assert_eq!(
-            Settings::from_text("bar_hotkey=not a chord\n").hotkeys.bar.to_text(),
+            Settings::from_text("bar_hotkey=not a chord\n")
+                .hotkeys
+                .bar
+                .to_text(),
             "Alt+Space",
             "an unparseable Bar hotkey keeps the default"
         );

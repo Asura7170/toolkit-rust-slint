@@ -370,9 +370,18 @@ async fn secret_open_session(
 }
 
 #[cfg(target_os = "linux")]
-async fn secret_close_session(conn: &ashpd::zbus::Connection, session: &ashpd::zbus::wire::OwnedObjectPath) {
+async fn secret_close_session(
+    conn: &ashpd::zbus::Connection,
+    session: &ashpd::zbus::wire::OwnedObjectPath,
+) {
     let _ = conn
-        .call_method(Some(SECRET_DEST), SECRET_PATH, Some(SECRET_IFACE), "CloseSession", &(session.clone(),))
+        .call_method(
+            Some(SECRET_DEST),
+            SECRET_PATH,
+            Some(SECRET_IFACE),
+            "CloseSession",
+            &(session.clone(),),
+        )
         .await;
 }
 
@@ -382,7 +391,13 @@ async fn secret_read_item(
     item: &ashpd::zbus::wire::OwnedObjectPath,
 ) -> Result<String, String> {
     let message = conn
-        .call_method(Some(SECRET_DEST), SECRET_PATH, Some(SECRET_IFACE), "GetSecret", &(item.clone(),))
+        .call_method(
+            Some(SECRET_DEST),
+            SECRET_PATH,
+            Some(SECRET_IFACE),
+            "GetSecret",
+            &(item.clone(),),
+        )
         .await
         .map_err(|error| format!("the stored API key could not be read: {error}"))?;
     let (_, _, value, _) = message
@@ -492,18 +507,19 @@ async fn secret_set(secret: String) -> Result<(), String> {
             .body()
             .deserialize::<OwnedObjectPath>()
             .map_err(|error| format!("the password store reply could not be read: {error}"))?;
-        let properties: std::collections::HashMap<String, OwnedVariant> = std::collections::HashMap::from([
-            (
-                "label".to_string(),
-                Variant::new("Toolkit LLM API key")
-                    .try_into_owned()
-                    .expect("a plain label variant"),
-            ),
-            (
-                "attributes".to_string(),
-                OwnedVariant::from(secret_attributes()),
-            ),
-        ]);
+        let properties: std::collections::HashMap<String, OwnedVariant> =
+            std::collections::HashMap::from([
+                (
+                    "label".to_string(),
+                    Variant::new("Toolkit LLM API key")
+                        .try_into_owned()
+                        .expect("a plain label variant"),
+                ),
+                (
+                    "attributes".to_string(),
+                    OwnedVariant::from(secret_attributes()),
+                ),
+            ]);
         let stored = (
             session.clone(),
             Vec::<u8>::new(),
