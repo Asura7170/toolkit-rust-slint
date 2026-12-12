@@ -1724,6 +1724,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
         Shell::with_settings(FakePlatform::new(), Settings::default(), Some(path.clone()));
 
     shell.handle(ShellEvent::HotkeysChanged {
+        bar: "Ctrl+Alt+Space".to_string(),
         selection_mode: "Ctrl+Shift+F5".to_string(),
         selected_text: "Alt+Win+1".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
@@ -1732,6 +1733,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     });
 
     let expected = Hotkeys {
+        bar: Chord::parse("Ctrl+Alt+Space").expect("chord"),
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
         selected_text: Chord::parse("Alt+Win+1").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
@@ -1742,6 +1744,7 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     assert_eq!(Settings::load(&path).hotkeys, expected);
 
     shell.handle(ShellEvent::HotkeysChanged {
+        bar: "Alt+Space".to_string(),
         selection_mode: "Q".to_string(),
         selected_text: "Ctrl+Alt+W".to_string(),
         capture: "Ctrl+Alt+X".to_string(),

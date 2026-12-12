@@ -148,6 +148,12 @@ impl Settings {
             };
             let value = value.trim();
             match key.trim() {
+                "bar_hotkey" => {
+                    if let Some(chord) = Chord::parse(value) {
+                        settings.hotkeys.bar = chord;
+                    }
+                    continue;
+                }
                 "selection_mode_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.selection_mode = chord;
@@ -248,7 +254,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -271,6 +277,7 @@ impl Settings {
             self.capture_cap,
             self.hotkeys.double_press.to_text(),
             self.autostart_enabled,
+            self.hotkeys.bar.to_text(),
         )
     }
 
@@ -393,6 +400,7 @@ mod tests {
     fn hotkey_chords_round_trip_through_the_settings_text() {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
+                bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
@@ -444,6 +452,7 @@ mod tests {
     fn the_loupe_hotkey_round_trips_and_defaults_to_ctrl_shift_l() {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
+                bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
                 selected_text: crate::hotkeys::Chord::parse("Ctrl+Alt+W").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
@@ -461,6 +470,24 @@ mod tests {
                 .to_text()
                 .contains("loupe_hotkey=Ctrl+Shift+L"),
             "the standalone Loupe starts at Ctrl+Shift+L"
+        );
+    }
+
+    #[test]
+    fn the_bar_hotkey_defaults_to_alt_space_and_round_trips() {
+        assert_eq!(Settings::default().hotkeys.bar.to_text(), "Alt+Space");
+        assert!(
+            Settings::default()
+                .to_text()
+                .contains("bar_hotkey=Alt+Space"),
+            "the default Bar hotkey is persisted"
+        );
+        let settings = Settings::from_text("bar_hotkey=Ctrl+Alt+B\n");
+        assert_eq!(settings.hotkeys.bar.to_text(), "Ctrl+Alt+B");
+        assert_eq!(
+            Settings::from_text("bar_hotkey=not a chord\n").hotkeys.bar.to_text(),
+            "Alt+Space",
+            "an unparseable Bar hotkey keeps the default"
         );
     }
 
