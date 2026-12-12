@@ -1,17 +1,20 @@
 slint::include_modules!();
 
 pub mod calculator;
+pub mod colors;
 pub mod desktop;
+pub mod emoji;
 pub mod library;
 pub mod llm;
 pub mod programs;
 pub mod routing;
 pub mod settings;
+pub mod timer;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use library::{Favorites, Library, LibraryItem};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
@@ -70,6 +73,10 @@ pub trait ShellPlatform {
     fn copy_text(&mut self, text: &str);
     fn show_settings(&mut self, settings: &settings::Settings);
     fn show_llm_status(&mut self, text: &str);
+    /// Inserts text into the foreground app; false when the platform cannot.
+    fn insert_text(&mut self, text: &str) -> bool;
+    /// Shows an on-screen alert when a Timer finishes.
+    fn show_timer_alert(&mut self, message: &str);
     fn hide_settings(&mut self);
     fn settings_visible(&self) -> bool;
     fn work_area(&self) -> WorkArea;
@@ -137,6 +144,7 @@ pub struct Shell<P: ShellPlatform> {
     credentials: Box<dyn CredentialStore>,
     pending_ask: Option<Receiver<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
+    timer: Option<crate::timer::Countdown>,
 }
 
 impl<P: ShellPlatform> Shell<P> {
@@ -182,6 +190,7 @@ impl<P: ShellPlatform> Shell<P> {
             credentials: llm.credentials,
             pending_ask: None,
             pending_test: None,
+            timer: None,
         }
     }
 
@@ -240,6 +249,14 @@ impl<P: ShellPlatform> Shell<P> {
                         self.query.clear();
                         self.last_query.clear();
                         self.platform.clear_query();
+                    }
+                    RowAction::Insert(text) => {
+                        if !self.platform.insert_text(text) {
+                            self.platform.copy_text(text);
+                        }
+                    }
+                    RowAction::StartTimer(seconds) => {
+                        self.timer = crate::timer::Countdown::new(Instant::now(), *seconds);
                     }
                     RowAction::Stub => {
                         if row.kind == RowKind::AskAi {
@@ -445,6 +462,14 @@ impl<P: ShellPlatform> Shell<P> {
             Some("Add the API key in Settings.".to_string())
         } else {
             None
+        }
+    }
+
+    /// Advances the resident clock; a finished Timer alerts once.
+    pub fn tick(&mut self, now: Instant) {
+        if self.timer.is_some_and(|countdown| countdown.expired(now)) {
+            self.timer = None;
+            self.platform.show_timer_alert("Timer finished");
         }
     }
 

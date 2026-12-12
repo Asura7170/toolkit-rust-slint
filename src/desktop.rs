@@ -2,13 +2,15 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Weak;
+use std::time::Duration;
 use std::time::UNIX_EPOCH;
 
 use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::GlobalHotKeyManager;
 use slint::winit_030::{winit, EventResult, WinitWindowAccessor};
 use slint::{
-    CloseRequestResponse, ComponentHandle, ModelRc, PhysicalPosition, PlatformError, VecModel,
+    CloseRequestResponse, Color, ComponentHandle, ModelRc, PhysicalPosition, PlatformError,
+    VecModel,
 };
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::Graphics::Gdi::{
@@ -23,8 +25,14 @@ use windows::Win32::UI::Shell::{
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_PIDL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DestroyIcon, GetForegroundWindow, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO,
-    SW_SHOWNORMAL,
+    DestroyIcon, GetIconInfo, GetWindowThreadProcessId, HICON, ICONINFO, SW_SHOWNORMAL,
+};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetForegroundWindow, IsWindow, SetForegroundWindow,
 };
 
 use crate::library::DownloadCandidate;
@@ -32,15 +40,19 @@ use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 use crate::settings::{Keywords, Settings as SettingsData};
-use crate::{Bar, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, Tray, WorkArea};
+use crate::{
+    Bar, ResultRow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert, Tray, WorkArea,
+};
 
 /// Slint-backed platform: the Bar, Settings and tray windows plus Alt+Space.
 pub struct Desktop {
     bar: Bar,
     settings: Settings,
     tray: Tray,
+    alert: TimerAlert,
     hotkey_manager: Option<GlobalHotKeyManager>,
     icons: HashMap<IconSource, slint::Image>,
+    previous_foreground: Option<HWND>,
 }
 
 impl Desktop {
@@ -48,12 +60,21 @@ impl Desktop {
         let bar = Bar::new()?;
         let settings = Settings::new()?;
         let tray = Tray::new()?;
+        let alert = TimerAlert::new()?;
+        let alert_weak = alert.as_weak();
+        alert.on_dismissed(move || {
+            if let Some(alert) = alert_weak.upgrade() {
+                let _ = alert.hide();
+            }
+        });
         Ok(Self {
             bar,
             settings,
             tray,
+            alert,
             hotkey_manager: None,
             icons: HashMap::new(),
+            previous_foreground: None,
         })
     }
 
@@ -168,6 +189,7 @@ impl ShellPlatform for Desktop {
     }
 
     fn show_bar(&mut self) {
+        self.previous_foreground = foreground_window();
         if let Err(error) = self.bar.show() {
             eprintln!("could not show the Bar: {error}");
             return;
@@ -209,6 +231,11 @@ impl ShellPlatform for Desktop {
                     subtitle: row.subtitle.as_str().into(),
                     icon,
                     has_icon,
+                    swatch: row
+                        .swatch
+                        .map(|(red, green, blue)| Color::from_rgb_u8(red, green, blue))
+                        .unwrap_or_else(|| Color::from_argb_u8(0, 0, 0, 0)),
+                    has_swatch: row.swatch.is_some(),
                 }
             })
             .collect();
@@ -247,6 +274,38 @@ impl ShellPlatform for Desktop {
         self.settings.set_llm_status("".into());
         if let Err(error) = self.settings.show() {
             eprintln!("could not show Settings: {error}");
+        }
+    }
+
+    fn insert_text(&mut self, text: &str) -> bool {
+        let Some(target) = self.previous_foreground else {
+            return false;
+        };
+        if unsafe { IsWindow(target) } == 0 {
+            return false;
+        }
+        self.hide_bar();
+        if unsafe { SetForegroundWindow(target) } == 0 {
+            return false;
+        }
+        // The foreground switch is applied asynchronously by the shell.
+        std::thread::sleep(Duration::from_millis(30));
+        if unsafe { GetForegroundWindow() } != target {
+            return false;
+        }
+        send_unicode(text)
+    }
+
+    fn show_timer_alert(&mut self, message: &str) {
+        self.alert.set_message(message.into());
+        let area = primary_work_area();
+        let size = self.alert.window().size();
+        self.alert.window().set_position(PhysicalPosition::new(
+            area.x + (area.width as i32 - size.width as i32) / 2,
+            area.y + (area.height as i32 - size.height as i32) / 2,
+        ));
+        if let Err(error) = self.alert.show() {
+            eprintln!("could not show the Timer alert: {error}");
         }
     }
 
@@ -318,7 +377,7 @@ impl ShellPlatform for Desktop {
 
     fn foreground_app(&mut self) -> Option<PathBuf> {
         unsafe {
-            let window = GetForegroundWindow();
+            let window = windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow();
             if window.0.is_null() {
                 return None;
             }
@@ -565,6 +624,50 @@ fn to_wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// The window that was in front of the Bar, if any.
+fn foreground_window() -> Option<HWND> {
+    let window = unsafe { GetForegroundWindow() };
+    (!window.is_null()).then_some(window)
+}
+
+/// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph
+/// becomes its two surrogate units, so insertion handles it.
+fn unicode_inputs(text: &str) -> Vec<INPUT> {
+    text.encode_utf16()
+        .flat_map(|unit| {
+            [KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP].map(|flags| {
+                let mut input: INPUT = unsafe { std::mem::zeroed() };
+                input.r#type = INPUT_KEYBOARD;
+                input.Anonymous = INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: 0,
+                        wScan: unit,
+                        dwFlags: flags,
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                };
+                input
+            })
+        })
+        .collect()
+}
+
+fn send_unicode(text: &str) -> bool {
+    let inputs = unicode_inputs(text);
+    if inputs.is_empty() {
+        return false;
+    }
+    let sent = unsafe {
+        SendInput(
+            inputs.len() as u32,
+            inputs.as_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    sent == inputs.len() as u32
+}
+
 fn primary_work_area() -> WorkArea {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{SystemParametersInfoW, SPI_GETWORKAREA};
@@ -587,5 +690,22 @@ fn primary_work_area() -> WorkArea {
             width: 1920,
             height: 1080,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::KEYEVENTF_UNICODE;
+
+    #[test]
+    fn a_non_bmp_glyph_becomes_two_unicode_code_units() {
+        let inputs = super::unicode_inputs("😀");
+
+        assert_eq!(inputs.len(), 4, "two code units, each down and up");
+        let first = unsafe { inputs[0].Anonymous.ki };
+        let second = unsafe { inputs[2].Anonymous.ki };
+        assert_eq!(first.wScan, 0xd83d);
+        assert_eq!(second.wScan, 0xde00);
+        assert_eq!(first.dwFlags, KEYEVENTF_UNICODE);
     }
 }

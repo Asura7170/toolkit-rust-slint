@@ -120,6 +120,7 @@ impl Favorites {
                 subtitle: "Favorite".to_string(),
                 action: RowAction::Open(favorite.target.clone()),
                 icon: favorite.icon(),
+                swatch: None,
             })
             .collect()
     }
@@ -143,6 +144,7 @@ impl LibraryItem {
             subtitle: self.subtitle.clone(),
             action: RowAction::Open(self.target.clone()),
             icon: self.icon.clone(),
+            swatch: None,
         }
     }
 
@@ -382,6 +384,7 @@ impl Library {
                         subtitle: "Program".to_string(),
                         action: RowAction::Open(program.target.clone()),
                         icon: program.icon.clone(),
+                        swatch: None,
                     },
                 ));
             }
@@ -398,6 +401,7 @@ impl Library {
                         subtitle: "Favorite".to_string(),
                         action: RowAction::Open(favorite.target.clone()),
                         icon: favorite.icon(),
+                        swatch: None,
                     },
                 ));
             }
