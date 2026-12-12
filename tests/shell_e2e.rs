@@ -87,7 +87,7 @@ struct FakePlatform {
     opened: Vec<LaunchTarget>,
     foreground: Option<PathBuf>,
     favorites: Vec<Favorite>,
-    clipboard_changes: std::collections::VecDeque<toolkit::history::ClipboardObservation>,
+    clipboard_changes: std::collections::VecDeque<toolkit::lists::ClipboardObservation>,
     clipboard_seq: u32,
     loopback_clipboard: bool,
     monitoring: bool,
@@ -203,7 +203,7 @@ impl FakePlatform {
     fn push_clipboard_change(&mut self, payload: ClipboardPayload, sensitive: bool) {
         self.clipboard_seq += 1;
         self.clipboard_changes
-            .push_back(toolkit::history::ClipboardObservation {
+            .push_back(toolkit::lists::ClipboardObservation {
                 sequence: self.clipboard_seq,
                 sensitive,
                 payload,
@@ -359,7 +359,7 @@ impl ShellPlatform for FakePlatform {
         true
     }
 
-    fn clipboard_change(&mut self) -> Option<toolkit::history::ClipboardObservation> {
+    fn clipboard_change(&mut self) -> Option<toolkit::lists::ClipboardObservation> {
         self.clipboard_changes.pop_front()
     }
 
@@ -2136,7 +2136,7 @@ fn the_capture_hotkey_grabs_the_screen_and_clears_the_bar_and_popup() {
     assert!(!shell.platform().popup_visible);
     assert!(
         !shell.selection_mode(),
-        "Selection mode waits for the overlay"
+        "Selection mode waits for the Capture surface"
     );
 }
 
@@ -3094,7 +3094,7 @@ fn selecting_a_clipboard_entry_recopies_it_without_duplicating() {
     assert_eq!(
         rows.len(),
         2,
-        "our own re-copy must not enter history twice"
+        "our own re-copy must not enter the lists twice"
     );
     assert_eq!(
         rows[0].title, "one",
@@ -3157,7 +3157,7 @@ fn text_copied_from_a_password_field_is_skipped() {
 }
 
 #[test]
-fn the_simulated_copy_and_restore_cycle_never_enters_history() {
+fn the_simulated_copy_and_restore_cycle_never_enters_the_lists() {
     let mut shell = Shell::new(FakePlatform::new());
     shell.platform_mut().loopback_clipboard = true;
     shell.platform_mut().simulated_text = Some("selected words".to_string());
@@ -3187,7 +3187,7 @@ fn caps_are_adjustable_from_settings_and_zero_disables_a_list() {
     }
     shell.poll();
 
-    shell.handle(ShellEvent::HistoryCapsChanged {
+    shell.handle(ShellEvent::ListsCapsChanged {
         clipboard: "2".to_string(),
         capture: "0".to_string(),
     });
@@ -3214,7 +3214,7 @@ fn caps_are_adjustable_from_settings_and_zero_disables_a_list() {
         "a zero cap disables the Captures list"
     );
 
-    shell.handle(ShellEvent::HistoryCapsChanged {
+    shell.handle(ShellEvent::ListsCapsChanged {
         clipboard: "junk".to_string(),
         capture: "junk".to_string(),
     });

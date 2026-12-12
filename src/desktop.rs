@@ -91,7 +91,7 @@ use crate::win_double_chord::SequenceHook;
 #[cfg(windows)]
 use crate::win_selection::WindowsSelection;
 use crate::{
-    ActionEditor, ActionEntry, Bar, CaptureOverlay, FavoriteEntry, Loupe, Popup, PopupEntry,
+    ActionEditor, ActionEntry, Bar, CaptureSurface, FavoriteEntry, Loupe, Popup, PopupEntry,
     PopupItem, ResultRow, ResultWindow, Settings, Shell, ShellEvent, ShellPlatform, TimerAlert,
     Tray, WorkArea,
 };
@@ -121,7 +121,7 @@ pub struct Desktop {
     settings: Settings,
     tray: Tray,
     alert: TimerAlert,
-    overlay: CaptureOverlay,
+    capture_surface: CaptureSurface,
     screen: Option<ScreenCapture>,
     #[cfg(windows)]
     selection: WindowsSelection,
@@ -170,7 +170,7 @@ impl Desktop {
             eprintln!("could not show the tray icon: {error}");
         }
         let alert = TimerAlert::new()?;
-        let overlay = CaptureOverlay::new()?;
+        let capture_surface = CaptureSurface::new()?;
         let alert_weak = alert.as_weak();
         alert.on_dismissed(move || {
             if let Some(alert) = alert_weak.upgrade() {
@@ -190,7 +190,7 @@ impl Desktop {
             settings,
             tray,
             alert,
-            overlay,
+            capture_surface,
             screen: None,
             #[cfg(windows)]
             selection: WindowsSelection::new(),
@@ -359,7 +359,7 @@ impl Desktop {
         self.settings.on_caps_edited(move |clipboard, capture| {
             dispatch(
                 &weak,
-                ShellEvent::HistoryCapsChanged {
+                ShellEvent::ListsCapsChanged {
                     clipboard: clipboard.to_string(),
                     capture: capture.to_string(),
                 },
@@ -498,7 +498,7 @@ impl Desktop {
         });
 
         let weak = shell.clone();
-        self.overlay.on_completed(move |x1, y1, x2, y2| {
+        self.capture_surface.on_completed(move |x1, y1, x2, y2| {
             let Some(shell) = weak.upgrade() else {
                 return;
             };
@@ -514,14 +514,14 @@ impl Desktop {
         });
 
         let weak = shell.clone();
-        self.overlay.on_cancelled(move || {
+        self.capture_surface.on_cancelled(move || {
             if let Some(shell) = weak.upgrade() {
                 shell.borrow_mut().platform_mut().hide_capture();
             }
         });
 
         let weak = shell.clone();
-        self.overlay
+        self.capture_surface
             .window()
             .on_winit_window_event(move |_, event| {
                 if let winit::event::WindowEvent::Focused(false) = event {
@@ -543,7 +543,7 @@ impl Desktop {
     /// answers where the Popup should open, in screen coordinates.
     fn finish_capture(&mut self, start: (f32, f32), end: (f32, f32)) -> Option<(Capture, Point)> {
         let screen = self.screen.take()?;
-        let scale = self.overlay.window().scale_factor();
+        let scale = self.capture_surface.window().scale_factor();
         let physical = |logical: f32| (logical * scale).round() as i32;
         let Some(rect) = capture::clamp_rect(
             screen.capture.width,
@@ -568,8 +568,8 @@ impl Desktop {
 
     fn hide_capture(&mut self) {
         self.screen = None;
-        if let Err(error) = self.overlay.hide() {
-            eprintln!("could not hide the Capture overlay: {error}");
+        if let Err(error) = self.capture_surface.hide() {
+            eprintln!("could not hide the Capture surface: {error}");
         }
     }
 
@@ -772,7 +772,7 @@ impl ShellPlatform for Desktop {
     #[cfg(target_os = "linux")]
     fn begin_capture(&mut self) -> bool {
         // The desktop's own area selection; the Capture arrives as an event.
-        crate::linux_portal::spawn_screenshot(self.portal_sender.clone())
+        crate::linux_portal::spawn_capture_request(self.portal_sender.clone())
     }
 
     #[cfg(target_os = "linux")]
@@ -1116,34 +1116,34 @@ impl ShellPlatform for Desktop {
             capture.height,
         );
         let image = slint::Image::from_rgba8(buffer);
-        self.overlay.set_screenshot(image);
-        self.overlay.set_selecting(false);
-        self.overlay.set_start_x(0.0);
-        self.overlay.set_start_y(0.0);
-        self.overlay.set_end_x(0.0);
-        self.overlay.set_end_y(0.0);
+        self.capture_surface.set_image(image);
+        self.capture_surface.set_selecting(false);
+        self.capture_surface.set_start_x(0.0);
+        self.capture_surface.set_start_y(0.0);
+        self.capture_surface.set_end_x(0.0);
+        self.capture_surface.set_end_y(0.0);
         let width = capture.width;
         let height = capture.height;
         self.screen = Some(ScreenCapture { origin, capture });
-        if let Err(error) = self.overlay.show() {
-            eprintln!("could not show the Capture overlay: {error}");
+        if let Err(error) = self.capture_surface.show() {
+            eprintln!("could not show the Capture surface: {error}");
             self.screen = None;
             return false;
         }
-        self.overlay
+        self.capture_surface
             .window()
             .set_position(PhysicalPosition::new(origin.x, origin.y));
-        self.overlay
+        self.capture_surface
             .window()
             .set_size(PhysicalSize::new(width, height));
-        self.overlay
+        self.capture_surface
             .window()
             .with_winit_window(|window| window.focus_window());
         true
     }
 
     #[cfg(windows)]
-    fn clipboard_change(&mut self) -> Option<crate::history::ClipboardObservation> {
+    fn clipboard_change(&mut self) -> Option<crate::lists::ClipboardObservation> {
         if !self.clipboard_listener.take_pending() {
             return None;
         }
