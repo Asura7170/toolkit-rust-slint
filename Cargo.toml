@@ -1,0 +1,21 @@
+[package]
+name = "toolkit"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Resident desktop toolkit: the Bar, Popup and Actions"
+publish = false
+
+[dependencies]
+slint = { version = "1.19.1", default-features = false, features = [
+    "compat-1-18",
+    "backend-winit",
+    "renderer-software",
+    "system-tray",
+    "unstable-winit-030",
+] }
+global-hotkey = "0.11"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
