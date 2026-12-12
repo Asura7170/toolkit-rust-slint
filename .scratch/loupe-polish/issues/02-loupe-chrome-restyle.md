@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately; parallel to 01).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] No dark padding frame and no crosshair lines in any mode; 1px light-gray border with rounded corners
 - [x] Picker readout chip sits at the bottom edge, refreshes on 1px moves, and clicking still copies the exact center pixel

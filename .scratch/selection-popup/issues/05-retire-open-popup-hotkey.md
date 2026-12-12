@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Automatic Popup when a mouse selection ends), 04 (Direct shortcut executes the configured Action).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The read-selection hotkey and its simulated-copy read path are gone; its persisted setting is ignored on load
 - [x] No remaining shortcut opens the Popup: shortcuts execute Actions, selections raise the Popup

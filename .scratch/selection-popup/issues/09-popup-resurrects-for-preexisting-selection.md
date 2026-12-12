@@ -6,7 +6,7 @@ Reproduction (2026-12-12): select text in Edge, run Translate, close the Action 
 
 **Blocked by:** None (defect found by 07; the fix is independent).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Closing an Action result does not re-raise the Popup for the same selection (sampled for 2 s, stays hidden)
 - [x] Returning focus to a window with an old selection, and exiting fullscreen, do not raise the Popup without a new selection completing

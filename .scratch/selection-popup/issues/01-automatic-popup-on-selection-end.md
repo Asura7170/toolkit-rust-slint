@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Finishing a mouse selection in a real application shows the Popup within about 150 ms of button release, anchored at the selection end
 - [x] The Popup never appears while the mouse button is held or mid-drag, and never for an empty selection

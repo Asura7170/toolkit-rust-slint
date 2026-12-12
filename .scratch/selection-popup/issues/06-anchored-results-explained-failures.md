@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Automatic Popup when a mouse selection ends), 04 (Direct shortcut executes the configured Action).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Results from both paths open anchored at the Popup position, clamped on-screen
 - [x] Unconfigured, unreachable-endpoint and unavailable-voice failures each show an explained notice

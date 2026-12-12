@@ -6,7 +6,7 @@ Reproduction (2026-12-12, Notepad and Edge): press Escape with nothing open, the
 
 **Blocked by:** None (defect found by 07; the fix is independent).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [ ] Escape with no Popup open, then a mouse or double-click selection: the Popup stays until the user dismisses it (3/3 trials, no flash-dismiss)
 - [x] Escape while the Popup is open still dismisses it, and the existing Escape exits for Selection mode and the color picker keep working

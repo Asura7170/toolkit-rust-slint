@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Automatic Popup when a mouse selection ends).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] With a fullscreen app in front, no Popup and no result window appear, whatever the selection activity behind it
 - [x] Dragging a video player window (or any window) never raises the Popup

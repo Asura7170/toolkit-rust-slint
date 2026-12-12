@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Automatic Popup when a mouse selection ends).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] Two identical copies within the window run the configured Action directly, with no Popup shown
 - [x] Two different copies within the window trigger nothing

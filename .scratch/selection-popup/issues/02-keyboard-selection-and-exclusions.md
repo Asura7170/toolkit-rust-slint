@@ -4,7 +4,7 @@
 
 **Blocked by:** 01 (Automatic Popup when a mouse selection ends).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] A keyboard selection raises the Popup after the settle interval; a double-clicked word raises it immediately
 - [x] No Popup inside the toolkit's own windows or in password fields

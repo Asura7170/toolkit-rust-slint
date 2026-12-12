@@ -4,7 +4,7 @@
 
 **Blocked by:** None (can start immediately).
 
-**Status:** ready-for-agent
+**Status:** resolved
 
 - [x] The lens center tracks the cursor point in all three modes; the system arrow stays visible at the exact sampled point
 - [x] Near edges and corners the lens stays fully on-screen (per-monitor clamp; the cursor leaves the exact center only when clamped)
