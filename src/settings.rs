@@ -66,13 +66,17 @@ impl Keywords {
     }
 }
 
-/// The Ctrl+C C sequence that opens the Popup on the fresh copy. It is a
-/// double chord on Windows and has a single-chord fallback when disabled.
+/// The Ctrl+C C Direct shortcut: two identical copies run the target
+/// Action on the fresh copy. It is a double chord on Windows and has a
+/// single-chord fallback when disabled.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sequences {
     pub chord: Chord,
     pub enabled: bool,
     pub window_ms: u16,
+    /// Name of the Action the Direct shortcut runs; resolved against the
+    /// catalog at fire time, so a renamed or deleted Action falls back.
+    pub direct_action: String,
 }
 
 impl Sequences {
@@ -86,6 +90,7 @@ impl Default for Sequences {
             chord: Chord::parse("Ctrl+C").expect("the default chord parses"),
             enabled: true,
             window_ms: 300,
+            direct_action: "Translate".to_string(),
         }
     }
 }
@@ -237,6 +242,12 @@ impl Settings {
                     settings.capture_cap = Self::cap_from(value, Self::DEFAULT_CAPTURE_CAP);
                     continue;
                 }
+                "popup_sequence_action" => {
+                    if !value.is_empty() {
+                        settings.sequences.direct_action = value.to_string();
+                    }
+                    continue;
+                }
                 "popup_sequence_window_ms" => {
                     if let Ok(window_ms) = value.parse::<u16>() {
                         settings.sequences.window_ms =
@@ -267,7 +278,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -293,6 +304,7 @@ impl Settings {
             self.autostart_enabled,
             self.hotkeys.bar.to_text(),
             self.auto_popup_enabled,
+            self.sequences.direct_action,
         )
     }
 
@@ -551,6 +563,26 @@ mod tests {
         assert!(settings.auto_popup_enabled, "a bad value keeps the default");
         let settings = Settings {
             auto_popup_enabled: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn the_direct_action_defaults_to_translate_and_round_trips() {
+        assert_eq!(Settings::default().sequences.direct_action, "Translate");
+        let settings = Settings::from_text("popup_sequence_action=Summarize\n");
+        assert_eq!(settings.sequences.direct_action, "Summarize");
+        let settings = Settings::from_text("popup_sequence_action=\n");
+        assert_eq!(
+            settings.sequences.direct_action, "Translate",
+            "an empty value keeps the default"
+        );
+        let settings = Settings {
+            sequences: super::Sequences {
+                direct_action: "Listen".to_string(),
+                ..super::Sequences::default()
+            },
             ..Settings::default()
         };
         assert_eq!(Settings::from_text(&settings.to_text()), settings);
