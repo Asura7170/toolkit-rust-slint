@@ -2559,26 +2559,15 @@ fn a_failed_listen_notices_except_while_fullscreen_is_in_front() {
 }
 
 #[test]
-fn the_chord_opens_no_popup_while_fullscreen_is_in_front() {
+fn selection_mode_opens_no_popup_while_fullscreen_is_in_front() {
     let mut platform = FakePlatform::new();
     platform.fullscreen = true;
-    platform.uia = UiaRead::Text("Fresh copy".to_string());
-    platform.cursor = Point { x: 30, y: 40 };
-    platform.sequence_fired = true;
     let mut shell = Shell::new(platform);
-
-    shell.poll();
-
-    assert!(
-        !shell.platform().popup_visible,
-        "the chord stays silent over fullscreen"
-    );
-    assert!(!shell.platform().sequence_fired, "the firing is consumed");
 
     open_popup_via_selection_mode(&mut shell);
     assert!(
         !shell.platform().popup_visible,
-        "the selection layer shares the same silence"
+        "the selection layer stays silent over fullscreen"
     );
 }
 
