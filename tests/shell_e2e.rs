@@ -2022,7 +2022,7 @@ fn a_missing_direct_action_supersedes_an_in_flight_answer_before_it_notices() {
     );
     shell.poll();
     let started = Instant::now();
-    while chat.calls().len() < 1 {
+    while chat.calls().is_empty() {
         assert!(
             started.elapsed() < Duration::from_secs(2),
             "the LLM call never started"
@@ -2179,8 +2179,10 @@ fn the_master_toggle_gates_the_installed_sequence_without_changing_the_preferenc
         "master back on reinstalls the raw preference"
     );
 
-    let mut settings = Settings::default();
-    settings.auto_popup_enabled = false;
+    let settings = Settings {
+        auto_popup_enabled: false,
+        ..Settings::default()
+    };
     let shell = Shell::with_settings(FakePlatform::new(), settings, None);
     assert!(
         !shell
