@@ -278,6 +278,27 @@ mod tests {
     }
 
     #[test]
+    fn altgr_events_pass_untouched() {
+        // AltGr arrives as a fake left Ctrl plus the right Alt; the
+        // machine must never swallow it or its letter.
+        let mut machine = TapMachine::new(ctrl_c(300), ctrl());
+        for (vk, down, at) in [
+            (0xA2, true, 0),
+            (0xA5, true, 10),
+            (0x51, true, 20),
+            (0x51, false, 60),
+            (0xA5, false, 70),
+            (0xA2, false, 80),
+        ] {
+            assert!(
+                !machine.on_event(KeyEvent::new(vk, down, at)),
+                "AltGr events reach the focused app"
+            );
+        }
+        assert!(!machine.take_fired());
+    }
+
+    #[test]
     fn the_window_runs_from_the_first_key_up_to_the_second_key_down_and_is_inclusive() {
         let mut inside = TapMachine::new(ctrl_c(300), ctrl());
         tap(&mut inside, 0, 40);

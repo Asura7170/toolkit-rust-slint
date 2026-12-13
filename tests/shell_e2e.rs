@@ -2273,7 +2273,7 @@ fn starting_registers_the_bar_and_selection_mode_hotkeys() {
         .hotkeys
         .as_ref()
         .expect("registered hotkeys");
-    assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
+    assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+F9");
 }
 
 #[test]

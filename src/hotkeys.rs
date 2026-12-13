@@ -104,8 +104,11 @@ impl Default for Hotkeys {
     fn default() -> Self {
         Self {
             bar: chord(false, true, false, false, "SPACE"),
-            selection_mode: chord(true, true, false, false, "Q"),
-            capture: chord(true, true, false, false, "X"),
+            // F-keys: Ctrl+Alt+<letter> is the AltGr layer on many
+            // layouts (AltGr+Q types "@" in Spanish), so a letter
+            // default would eat characters system-wide.
+            selection_mode: chord(true, true, false, false, "F9"),
+            capture: chord(true, true, false, false, "F10"),
             loupe: chord(true, false, true, false, "L"),
             double_press: chord(true, true, false, false, "C"),
         }
@@ -203,8 +206,8 @@ mod tests {
     #[test]
     fn the_defaults_are_comfortable_and_do_not_collide_with_alt_space() {
         let hotkeys = Hotkeys::default();
-        assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
-        assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+X");
+        assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+F9");
+        assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+F10");
         assert_eq!(hotkeys.loupe.to_text(), "Ctrl+Shift+L");
         assert_eq!(hotkeys.double_press.to_text(), "Ctrl+Alt+C");
         assert_eq!(hotkeys.bar.to_text(), "Alt+Space");
