@@ -181,7 +181,7 @@ impl Desktop {
         let (portal_sender, portal_events) = std::sync::mpsc::channel();
         #[cfg(target_os = "linux")]
         crate::linux_portal::spawn_tray_watcher_check(portal_sender.clone());
-        Ok(Self {
+        let desktop = Self {
             bar,
             popup,
             action_editor,
@@ -222,7 +222,50 @@ impl Desktop {
             portal_hotkeys: Hotkeys::default(),
             #[cfg(target_os = "linux")]
             portal_sequences: Sequences::default(),
-        })
+        };
+        #[cfg(windows)]
+        desktop.prime_popup_noactivate();
+        Ok(desktop)
+    }
+
+    /// Creates the Popup's native window with WS_EX_NOACTIVATE already
+    /// on it, so even the first automatic show cannot take keyboard
+    /// focus from the app being read. Hiding rewrites the exstyle in
+    /// winit, so the bit is reapplied after the prime hide too.
+    #[cfg(windows)]
+    fn prime_popup_noactivate(&self) {
+        if !self.popup.window().has_winit_window() {
+            let _ = self.popup.show();
+        }
+        self.set_popup_noactivate(true);
+        if self.popup.window().is_visible() {
+            let _ = self.popup.hide();
+        }
+        self.set_popup_noactivate(true);
+    }
+
+    /// Sets or clears WS_EX_NOACTIVATE on the Popup's native window.
+    #[cfg(windows)]
+    fn set_popup_noactivate(&self, noactivate: bool) {
+        self.popup.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = if noactivate {
+                style | WS_EX_NOACTIVATE as isize
+            } else {
+                style & !(WS_EX_NOACTIVATE as isize)
+            };
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
     }
 
     /// The next shell event delivered by a portal thread, if any.
@@ -940,6 +983,12 @@ impl ShellPlatform for Desktop {
         self.popup
             .set_actions(ModelRc::new(VecModel::from(entries)));
         self.popup.set_new_action(new_action);
+        // Before the show, not after: the automatic Popup must never
+        // take the keyboard focus from the app being read, and a show
+        // that activated first would already have stolen it. The
+        // legacy activated path clears the bit again before its show.
+        #[cfg(windows)]
+        self.set_popup_noactivate(!activate);
         if let Err(error) = self.popup.show() {
             eprintln!("could not show the Popup: {error}");
             return;
@@ -949,29 +998,10 @@ impl ShellPlatform for Desktop {
         self.popup
             .window()
             .set_position(PhysicalPosition::new(x, y));
-        // The automatic Popup must never take the keyboard focus from the
-        // app being read (WS_EX_NOACTIVATE, like the Loupe); the legacy
-        // paths still focus it and clear the style again on their show.
+        // Reapplied after the show as well, in case the native window
+        // was only created by this show.
         #[cfg(windows)]
-        self.popup.window().with_winit_window(|window| unsafe {
-            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let Ok(handle) = window.window_handle() else {
-                return;
-            };
-            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return;
-            };
-            let hwnd = handle.hwnd.get() as HWND;
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let styled = if activate {
-                style & !(WS_EX_NOACTIVATE as isize)
-            } else {
-                style | WS_EX_NOACTIVATE as isize
-            };
-            if styled != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
-            }
-        });
+        self.set_popup_noactivate(!activate);
         if activate {
             self.popup
                 .window()
@@ -983,6 +1013,11 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.popup.hide() {
             eprintln!("could not hide the Popup: {error}");
         }
+        // winit rewrites the exstyle on hide; leave WS_EX_NOACTIVATE on
+        // so the next automatic show starts non-activating. An
+        // activated legacy show clears it before showing again.
+        #[cfg(windows)]
+        self.set_popup_noactivate(true);
     }
 
     fn popup_visible(&self) -> bool {
