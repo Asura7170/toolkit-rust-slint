@@ -994,7 +994,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "The Loupe magnifies the screen around the cursor at 3x. It never magnifies the toolkit's own windows. Protected or fullscreen-exclusive content can show black.";
+                text: "The Loupe magnifies the screen around the cursor at 1.75x. It never magnifies the toolkit's own windows. Protected or fullscreen-exclusive content can show black.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -2135,13 +2135,12 @@ export component Tray inherits SystemTrayIcon {
 
 export component Loupe inherits Window {
     title: "Loupe";
-    width: 125px;
-    height: 125px;
+    width: 426.67px;
+    height: 240px;
     no-frame: true;
     always-on-top: true;
     background: transparent;
 
-    in property <image> frame;
     in property <string> readout;
     in property <bool> readout-visible;
 
@@ -2151,28 +2150,19 @@ export component Loupe inherits Window {
         border-color: #d3d7de;
         clip: true;
 
-        Image {
-            x: 1px;
-            y: 1px;
-            width: 123px;
-            height: 123px;
-            source: root.frame;
-            image-fit: fill;
-        }
-
         if root.readout-visible : Rectangle {
             x: 1px;
-            y: 100px;
-            width: 123px;
-            height: 24px;
+            y: 216px;
+            width: 424.67px;
+            height: 23px;
             background: #15171c;
         }
 
         if root.readout-visible : Text {
             x: 1px;
-            y: 100px;
-            width: 123px;
-            height: 24px;
+            y: 216px;
+            width: 424.67px;
+            height: 23px;
             text: root.readout;
             color: #ffffff;
             font-size: 14px;

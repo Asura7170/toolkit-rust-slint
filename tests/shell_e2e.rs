@@ -3444,7 +3444,7 @@ fn a_failed_autostart_toggle_notices_and_keeps_the_setting() {
 }
 
 #[test]
-fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
+fn the_hotkeys_persist_and_apply_without_a_restart() {
     let path = temp_settings_path("hotkeys");
     fs_remove(&path);
     let mut shell =
@@ -4849,6 +4849,33 @@ fn the_loupe_hotkey_toggles_the_loupe_and_escape_turns_it_off() {
     shell.platform_mut().escape = true;
     shell.poll();
     assert!(!shell.platform().loupe_visible, "Escape turns it off");
+}
+
+#[test]
+fn the_standalone_loupe_shows_on_every_poll_so_scrolling_can_refresh_it() {
+    // The platform recaptures every poll and repaints only on change,
+    // so the shell must present the Loupe every poll: movement and
+    // scrolling under a still cursor both reach it.
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 100, y: 200 };
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::LoupeHotkey);
+    shell.poll();
+    let shown = shell.platform().loupe_positions.len();
+    assert!(shell.platform().loupe_visible);
+
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(
+        shell.platform().loupe_positions.len() > shown,
+        "the Loupe is presented again while the cursor stands still"
+    );
+    assert_eq!(
+        shell.platform().loupe_positions.last(),
+        Some(&Point { x: 100, y: 200 })
+    );
 }
 
 #[test]

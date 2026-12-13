@@ -445,7 +445,6 @@ pub struct Shell<P: ShellPlatform> {
     capture_ocr_generation: u64,
     voices_fetched_for: Option<speech::ProviderKind>,
     download_refresh_ticks: u32,
-    loupe_shown_at: Option<Point>,
     speech_voices: Vec<Voice>,
     ocr: Arc<dyn OcrEngine>,
     models: Models,
@@ -627,7 +626,6 @@ impl<P: ShellPlatform> Shell<P> {
             capture_ocr_generation: 0,
             voices_fetched_for: None,
             download_refresh_ticks: 0,
-            loupe_shown_at: None,
         }
     }
 
@@ -2010,38 +2008,22 @@ impl<P: ShellPlatform> Shell<P> {
         self.platform.hide_loupe();
     }
 
-    /// Keeps the Loupe in step with the cursor once per poll. In Selection
-    /// mode the text probe runs only when the cursor moved, because UI
-    /// Automation is slower than the 25 ms event-loop tick.
-    /// True when the cursor moved far enough from the last Loupe shown to
-    /// warrant recapturing; the 25 ms poll otherwise re-BitBlts in place.
-    fn loupe_should_show(&mut self, point: Point) -> bool {
-        let moved = match self.loupe_shown_at {
-            None => true,
-            Some(last) => (last.x - point.x).abs() + (last.y - point.y).abs() >= 2,
-        };
-        if moved {
-            self.loupe_shown_at = Some(point);
-        }
-        moved
-    }
-
+    /// Keeps the Loupe in step with the cursor once per poll. The
+    /// platform magnifier renders the live screen surface, so
+    /// movement and scrolling under a still cursor need no recapture
+    /// or repaint from us.
     fn refresh_loupe(&mut self) {
         if self.color_picker {
             if self.platform.escape_pressed() {
                 self.stop_color_picker();
-                self.loupe_shown_at = None;
             } else if let Some(point) = self.platform.take_pick_click() {
                 if let Some(pixel) = self.platform.pick_pixel(point) {
                     self.platform.copy_text(&loupe::hex(pixel));
                 }
                 self.stop_color_picker();
-                self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                if self.loupe_shown_at != Some(point) {
-                    self.loupe_shown_at = self.platform.show_loupe(point, true).then_some(point);
-                }
+                let _ = self.platform.show_loupe(point, true);
             }
             return;
         }
