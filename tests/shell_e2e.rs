@@ -1638,11 +1638,12 @@ fn two_identical_copies_drained_in_one_poll_run_the_action() {
 }
 
 #[test]
-fn the_direct_shortcut_runs_on_the_first_copy_when_no_live_selection_reads() {
+fn the_direct_shortcut_does_not_run_when_no_live_selection_reads() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut platform = FakePlatform::new();
-    // No live selection reads back: neither UIA nor classic exposes one
-    // at the cursor, even though the app copied twice.
+    // No live selection reads back: neither the focused query nor UIA
+    // nor classic exposes one, even though the app copied twice. Timing
+    // alone never verifies the empty second Ctrl+C was the chord.
     platform.cursor = Point { x: 70, y: 80 };
     platform.target = Some(Target(11));
     platform.still_there = true;
@@ -1661,16 +1662,42 @@ fn the_direct_shortcut_runs_on_the_first_copy_when_no_live_selection_reads() {
         !shell.platform().popup_visible,
         "no Popup on the Direct shortcut"
     );
+    assert_eq!(shell.platform().result_text, None);
+    assert!(
+        chat.calls().is_empty(),
+        "no identity-verifying read means no Action run"
+    );
+}
+
+#[test]
+fn a_focused_selection_equal_to_the_copy_runs_it_even_when_the_point_read_differs() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    // The focused selection is the copy the chord copied; the point
+    // read under the cursor exposes a different text and must not win.
+    platform.current = Some(auto_selection("focused words", Point { x: 320, y: 260 }));
+    platform.uia = UiaRead::Text("point words".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("focused words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.poll();
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() == Some("Hola")
     });
+
     let calls = chat.calls();
     assert_eq!(calls.len(), 1);
-    assert!(
-        calls[0].2.contains("copied words"),
-        "the Action runs on the first copy: {}",
-        calls[0].2
-    );
+    assert!(calls[0].2.contains("focused words"), "{}", calls[0].2);
+    assert!(!calls[0].2.contains("point words"), "{}", calls[0].2);
 }
 
 #[test]

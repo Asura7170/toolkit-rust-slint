@@ -45,7 +45,7 @@ use llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use ocr::{Models, OcrEngine, OcrModel};
 use routing::{LaunchTarget, Router, Row, RowAction, RowKind};
 use selection::{
-    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target, UiaRead,
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Target, UiaRead,
 };
 use settings::{Keywords, Sequences};
 use speech::{Speaker, Voice};
@@ -1723,12 +1723,12 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Runs the Direct shortcut: the configured Action on the copied text,
     /// with no Popup. The hook carries no payload, so the text comes from
-    /// the first copy drained for this chord (snapshotted before the poll
-    /// drained any second copy). The live selection read, the same
-    /// UIA-first pipeline the Popup used, confirms both copies were
-    /// identical; when it exposes no selection at all, the first copy
-    /// itself is the payload because the hook swallowed the second
-    /// Ctrl+C, leaving the Clipboard holding the first copy.
+    /// the copy drained for this chord. Identity is verified against a
+    /// live read, focused selection first: a readable focused selection
+    /// equal to the copy runs it, a different one rejects it; without a
+    /// readable focused selection the UIA-first point read at the cursor
+    /// must confirm the copy. With no verifying read the chord does not
+    /// run: the swallowed second Ctrl+C leaves no proof on timing alone.
     fn run_direct_shortcut(&mut self, first_copy: Option<String>) {
         if !self.settings.auto_popup_enabled {
             return;
@@ -1752,32 +1752,21 @@ impl<P: ShellPlatform> Shell<P> {
         {
             return;
         }
-        let copied = match selection::read_selection(&mut self.platform, point) {
-            Some(selection) => {
-                if selection.text != copied {
+        let focused = current.as_ref().and_then(|current| {
+            let text = current.text.trim();
+            (!text.is_empty()).then(|| text.to_string())
+        });
+        let copied = match focused {
+            Some(focused) => {
+                if focused != copied {
                     return;
                 }
                 copied
             }
-            None => {
-                // Bounded fallback: only when the live read exposes no
-                // selection. The toggle and fullscreen gates above and
-                // the drain filters (sensitive, password probe) already
-                // applied to this copy; password surfaces and a focused
-                // selection with different text still block it.
-                if self.platform.uia_selection(point) == UiaRead::Password
-                    || self.platform.surface(point) == Surface::Password
-                {
-                    return;
-                }
-                if current.as_ref().is_some_and(|current| {
-                    let text = current.text.trim();
-                    !text.is_empty() && text != copied
-                }) {
-                    return;
-                }
-                copied
-            }
+            None => match selection::read_selection(&mut self.platform, point) {
+                Some(selection) if selection.text == copied => copied,
+                _ => return,
+            },
         };
         // A keyboard copy leaves the cursor anywhere; anchor at the end
         // of the live selection when it exposes its rectangle.
