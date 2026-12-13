@@ -2935,6 +2935,36 @@ fn emptying_the_selection_dismisses_the_open_automatic_popup() {
 }
 
 #[test]
+fn an_unreadable_selection_keeps_the_open_automatic_popup() {
+    // A failed read (None) is not an emptied selection: the Popup and
+    // its served signature survive until a real reading returns.
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().current = None;
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(
+        shell.platform().popup_visible,
+        "an unreadable selection must not dismiss the Popup"
+    );
+
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(
+        shell.platform().popup_visible,
+        "the same selection keeps its Popup without flicker"
+    );
+}
+
+#[test]
 fn a_real_change_invalidates_the_served_signature_before_it_settles() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));

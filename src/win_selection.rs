@@ -528,16 +528,15 @@ unsafe fn selection_from_pattern(
     let ranges = pattern.GetSelection().ok()?;
     let mut text = String::new();
     let mut last: Option<IUIAutomationTextRange> = None;
-    for index in 0..ranges.Length().unwrap_or(0) {
-        let Ok(range) = ranges.GetElement(index) else {
-            continue;
-        };
-        if let Ok(value) = range.GetText(-1) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&value.to_string());
+    // Any failed read returns None (unreadable), never an empty
+    // selection: Some("") is reserved for a successful empty read.
+    for index in 0..ranges.Length().ok()? {
+        let range = ranges.GetElement(index).ok()?;
+        let value = range.GetText(-1).ok()?;
+        if !text.is_empty() {
+            text.push('\n');
         }
+        text.push_str(&value.to_string());
         last = Some(range);
     }
     let end = last.as_ref().and_then(|range| bounding_end(range));
