@@ -2967,6 +2967,32 @@ fn a_genuinely_empty_selection_clears_the_served_signature() {
 }
 
 #[test]
+fn emptying_the_selection_dismisses_the_open_automatic_popup() {
+    // Typing into the app collapses the selection: the Popup belongs
+    // to that selection, so it goes away with it.
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().current = Some(CurrentSelection {
+        text: String::new(),
+        end: None,
+        password: false,
+        own_window: false,
+    });
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the Popup dismisses when the selection is typed away"
+    );
+}
+
+#[test]
 fn a_real_change_invalidates_the_served_signature_before_it_settles() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
