@@ -20,7 +20,6 @@ export struct KeywordSet {
 
 export struct HotkeySet {
     bar: string,
-    selection-mode: string,
     capture: string,
     loupe: string,
     double-press: string,
@@ -407,7 +406,6 @@ export component Settings inherits Window {
     in-out property <string> clipboard-capacity: "20";
     in-out property <string> capture-capacity: "10";
     in-out property <string> bar-hotkey: "Alt+Space";
-    in-out property <string> selection-hotkey: "Ctrl+Alt+F9";
     in-out property <string> capture-hotkey: "Ctrl+Alt+F10";
     in-out property <string> loupe-hotkey: "Ctrl+Shift+L";
     in-out property <string> double-press-hotkey: "Ctrl+Alt+C";
@@ -755,7 +753,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "Global chords for the Bar, Selection mode, Capture and the Loupe. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active. No shortcut opens the Popup: it appears by itself when a selection ends.";
+                text: "Global chords for the Bar, Capture and the Loupe. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active. No shortcut opens the Popup: it appears by itself when a selection ends.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -785,40 +783,7 @@ export component Settings inherits Window {
                         edited(text) => {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
-                                selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
-                                loupe: root.loupe-hotkey,
-                                double-press: root.double-press-hotkey,
-                            });
-                        }
-                    }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Rectangle { preferred-width: 132px; min-width: 0px;
-                                            Text { width: parent.width;
-                        text: "Selection mode";
-                        color: #4a4f59;
-                        font-size: 14px; overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    }
-
-                    Rectangle { min-width: 0px; horizontal-stretch: 1;
-                                            LineEdit { width: parent.width;
-
-                        text <=> root.selection-hotkey;
-                        accessible-label: "Selection mode hotkey";
-                        horizontal-stretch: 1;
-                        edited(text) => {
-                            root.hotkeys-edited({
-                                bar: root.bar-hotkey,
-                                bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                                capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -849,8 +814,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
                                 bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                            capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -881,8 +845,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
                                 bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                            capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -1058,8 +1021,7 @@ export component Settings inherits Window {
                     edited(text) => {
                         root.hotkeys-edited({
                             bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                            capture: root.capture-hotkey,
+                                                        capture: root.capture-hotkey,
                             loupe: root.loupe-hotkey,
                             double-press: root.double-press-hotkey,
                         });

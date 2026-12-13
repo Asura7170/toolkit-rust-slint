@@ -1,4 +1,4 @@
-//! Windows selection reading and the mouse hook behind Selection mode.
+//! Windows selection reading and the mouse hook behind the automatic Popup and the color picker.
 //!
 //! The mouse hook callback does only atomic stores, never reads text and never
 //! logs. Text is only read when the Popup is about to open, in this order:
@@ -96,7 +96,6 @@ static PICK_Y: AtomicI32 = AtomicI32::new(0);
 /// The real Windows SelectionProbe, owned by the Desktop adapter.
 pub struct WindowsSelection {
     mouse_hook: Option<windows_sys::Win32::UI::WindowsAndMessaging::HHOOK>,
-    selection_mode: bool,
     picker: bool,
     watch: bool,
 }
@@ -105,20 +104,9 @@ impl WindowsSelection {
     pub fn new() -> Self {
         Self {
             mouse_hook: None,
-            selection_mode: false,
             picker: false,
             watch: false,
         }
-    }
-
-    /// Installs or removes the low-level mouse hook used while Selection mode
-    /// is armed. The Slint event loop pumps the messages the hook needs.
-    pub fn set_mode(&mut self, active: bool) {
-        self.selection_mode = active;
-        if !active {
-            DRAGGING.store(false, Ordering::Release);
-        }
-        self.sync_hook();
     }
 
     /// Keeps the mouse hook installed so finished drags anywhere can raise
@@ -175,7 +163,7 @@ impl WindowsSelection {
     }
 
     fn sync_hook(&mut self) {
-        let wanted = self.selection_mode || self.picker || self.watch;
+        let wanted = self.picker || self.watch;
         if wanted {
             if self.mouse_hook.is_some() {
                 return;
@@ -193,7 +181,7 @@ impl WindowsSelection {
                 )
             };
             if hook.is_null() {
-                eprintln!("could not install the Selection mode mouse hook");
+                eprintln!("could not install the mouse hook");
             } else {
                 self.mouse_hook = Some(hook);
             }

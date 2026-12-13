@@ -45,7 +45,6 @@ struct FakePlatform {
     insertion_works: bool,
     alerts: Vec<String>,
     hotkeys: Option<Hotkeys>,
-    selection_mode: bool,
     popup_visible: bool,
     popup_actions: Vec<String>,
     popup_enabled: Vec<bool>,
@@ -141,7 +140,6 @@ impl FakePlatform {
             insertion_works: true,
             alerts: Vec::new(),
             hotkeys: None,
-            selection_mode: false,
             popup_visible: false,
             popup_actions: Vec::new(),
             popup_enabled: Vec::new(),
@@ -270,13 +268,6 @@ impl ShellPlatform for FakePlatform {
 
     fn set_auto_popup_watch(&mut self, active: bool) {
         self.auto_watch.push(active);
-    }
-
-    fn set_selection_mode(&mut self, active: bool) {
-        self.selection_mode = active;
-        if !active {
-            self.release = None;
-        }
     }
 
     fn show_popup(
@@ -1326,7 +1317,7 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert_eq!(
         shell.platform().result_anchor,
@@ -1463,7 +1454,7 @@ fn an_unconfigured_llm_explains_itself_in_the_anchored_result_window() {
     platform.cursor = Point { x: 150, y: 90 };
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     let text = shell
@@ -1494,7 +1485,7 @@ fn a_request_that_never_answers_replaces_the_waiting_window_instead_of_hanging()
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert_eq!(
         shell.platform().result_text.as_deref(),
@@ -1534,7 +1525,7 @@ fn unavailable_voice_explains_itself_in_the_anchored_result_window() {
     platform.cursor = Point { x: 90, y: 60 };
     let mut shell = shell_with_speaker_on(platform, speaker);
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
 
     assert!(
@@ -1565,7 +1556,7 @@ fn a_stale_voice_failure_does_not_overwrite_a_newer_direct_result() {
     let gate = Arc::clone(&speaker);
     let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     let started = Instant::now();
     while spoken.lock().expect("spoken").is_empty() {
@@ -2265,7 +2256,7 @@ fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
 }
 
 #[test]
-fn starting_registers_the_bar_and_selection_mode_hotkeys() {
+fn starting_registers_the_default_hotkeys() {
     let shell = Shell::new(FakePlatform::new());
 
     let hotkeys = shell
@@ -2273,58 +2264,7 @@ fn starting_registers_the_bar_and_selection_mode_hotkeys() {
         .hotkeys
         .as_ref()
         .expect("registered hotkeys");
-    assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+F9");
-}
-
-#[test]
-fn selection_mode_arms_the_hook_and_escape_cancels_it() {
-    let mut shell = Shell::new(FakePlatform::new());
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    assert!(shell.selection_mode());
-    assert!(shell.platform().selection_mode);
-
-    shell.platform_mut().escape = true;
-    shell.poll();
-
-    assert!(!shell.selection_mode(), "Escape cancels Selection mode");
-    assert!(
-        !shell.platform().selection_mode,
-        "the mouse hook is removed"
-    );
-}
-
-#[test]
-fn escape_cancels_selection_mode_from_the_keyboard_path() {
-    let mut shell = Shell::new(FakePlatform::new());
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.handle(ShellEvent::Escape);
-
-    assert!(!shell.selection_mode());
-    assert!(!shell.platform().selection_mode);
-}
-
-#[test]
-fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("A selected paragraph.".to_string());
-    platform.target = Some(Target(7));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    assert!(!shell.platform().popup_visible, "never mid-drag");
-
-    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
-    shell.poll();
-
-    assert!(shell.platform().popup_visible, "the Popup opens on release");
-    assert_eq!(
-        shell.platform().popup_actions,
-        ["Listen", "Summarize", "Translate"]
-    );
-    assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
-    assert!(!shell.selection_mode(), "one drag ends Selection mode");
+    assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+F10");
 }
 
 #[test]
@@ -2479,7 +2419,7 @@ fn no_result_window_appears_while_fullscreen_is_in_front() {
         FakeCredentials::default(),
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.platform_mut().fullscreen = true;
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
@@ -2489,7 +2429,7 @@ fn no_result_window_appears_while_fullscreen_is_in_front() {
     assert!(chat.calls().is_empty(), "the Action does not even run");
 
     shell.platform_mut().fullscreen = false;
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
         shell.platform().result_visible,
@@ -2561,12 +2501,14 @@ fn a_failed_listen_notices_except_while_fullscreen_is_in_front() {
 }
 
 #[test]
-fn selection_mode_opens_no_popup_while_fullscreen_is_in_front() {
+fn automatic_popup_never_opens_while_fullscreen_is_in_front() {
     let mut platform = FakePlatform::new();
     platform.fullscreen = true;
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
     let mut shell = Shell::new(platform);
 
-    open_popup_via_selection_mode(&mut shell);
+    shell.poll();
     assert!(
         !shell.platform().popup_visible,
         "the selection layer stays silent over fullscreen"
@@ -3242,35 +3184,6 @@ fn clicking_outside_the_automatic_popup_dismisses_it() {
 }
 
 #[test]
-fn clicking_outside_the_selection_mode_popup_keeps_its_focus_loss_dismissal() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Selected.".to_string());
-    let mut shell = Shell::new(platform);
-    open_popup_via_selection_mode(&mut shell);
-    assert!(shell.platform().popup_visible);
-    assert_eq!(shell.platform().popup_activate_calls, [true]);
-    shell.platform_mut().popup_bounds = Some(ScreenRect {
-        x: 320,
-        y: 260,
-        width: 200,
-        height: 48,
-    });
-
-    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
-    shell.poll();
-    assert!(
-        shell.platform().popup_visible,
-        "polling never dismisses the focused Popup on a press"
-    );
-
-    shell.handle(ShellEvent::PopupDismissed);
-    assert!(
-        !shell.platform().popup_visible,
-        "focus loss still dismisses it"
-    );
-}
-
-#[test]
 fn a_press_before_the_automatic_popup_opens_does_not_dismiss_it() {
     let mut platform = FakePlatform::new();
     platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
@@ -3291,30 +3204,6 @@ fn a_press_before_the_automatic_popup_opens_does_not_dismiss_it() {
     assert!(
         shell.platform().popup_visible,
         "the drag's own press was drained before the Popup opened"
-    );
-}
-
-#[test]
-fn the_automatic_popup_never_activates_but_the_selection_mode_popup_does() {
-    let mut platform = FakePlatform::new();
-    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
-    platform.release = Some(Point { x: 300, y: 240 });
-    let mut shell = Shell::new(platform);
-    shell.poll();
-    assert_eq!(
-        shell.platform().popup_activate_calls,
-        [false],
-        "the automatic Popup never steals focus"
-    );
-
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Selected.".to_string());
-    let mut shell = Shell::new(platform);
-    open_popup_via_selection_mode(&mut shell);
-    assert_eq!(
-        shell.platform().popup_activate_calls,
-        [true],
-        "the Selection mode Popup keeps its focus"
     );
 }
 
@@ -3347,47 +3236,6 @@ fn automatic_popup_stays_silent_while_the_color_picker_runs() {
 }
 
 #[test]
-fn a_password_selection_yields_nothing_and_no_popup() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Password;
-    platform.classic = Some("hunter2".to_string());
-    platform.target = Some(Target(7));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.platform_mut().release = Some(Point { x: 10, y: 10 });
-    shell.poll();
-
-    assert!(!shell.platform().popup_visible);
-}
-
-#[test]
-fn a_terminal_selection_without_ui_text_gets_no_popup() {
-    let mut platform = FakePlatform::new();
-    platform.surface = Surface::Terminal;
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.platform_mut().release = Some(Point { x: 12, y: 12 });
-    shell.poll();
-
-    assert!(!shell.platform().popup_visible);
-}
-
-#[test]
-fn a_drag_without_a_readable_selection_gets_no_popup() {
-    let mut platform = FakePlatform::new();
-    platform.clipboard = ClipboardPayload::Files;
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.platform_mut().release = Some(Point { x: 5, y: 5 });
-    shell.poll();
-
-    assert!(!shell.platform().popup_visible);
-}
-
-#[test]
 fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it() {
     let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
     let mut platform = FakePlatform::new();
@@ -3401,7 +3249,7 @@ fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it
         FakeCredentials::default(),
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(
@@ -3456,7 +3304,7 @@ fn the_translate_action_uses_its_own_instruction() {
         FakeCredentials::default(),
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(2));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3479,7 +3327,7 @@ fn replace_is_offered_only_when_the_selection_is_still_held() {
         let mut shell =
             shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-        open_popup_via_selection_mode(&mut shell);
+        open_popup_on_release(&mut shell);
         shell.handle(ShellEvent::PopupAction(1));
         poll_until(&mut shell, |platform| {
             platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3502,7 +3350,7 @@ fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3528,7 +3376,7 @@ fn a_failed_replacement_copies_the_text_and_says_so() {
     platform.insert_works = false;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -3550,13 +3398,12 @@ fn escape_dismisses_the_popup() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = Shell::new(platform);
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Escape);
 
     assert!(!shell.platform().popup_visible);
-    assert!(!shell.selection_mode());
 }
 
 #[test]
@@ -3605,7 +3452,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
 
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Ctrl+Alt+Space".to_string(),
-        selection_mode: "Ctrl+Shift+F5".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
         loupe: "Ctrl+Shift+F7".to_string(),
         double_press: "Ctrl+Alt+F9".to_string(),
@@ -3613,7 +3459,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
 
     let expected = Hotkeys {
         bar: Chord::parse("Ctrl+Alt+Space").expect("chord"),
-        selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
         loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
         double_press: Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -3623,9 +3468,8 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
 
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Alt+Space".to_string(),
-        selection_mode: "Q".to_string(),
         capture: "Ctrl+Alt+X".to_string(),
-        loupe: "Ctrl+Alt+L".to_string(),
+        loupe: "L".to_string(),
         double_press: "Ctrl+Alt+C".to_string(),
     });
     assert_eq!(
@@ -3644,7 +3488,7 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(!shell.platform().popup_visible);
@@ -3970,15 +3814,43 @@ fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> S
     )
 }
 
-fn open_popup_via_selection_mode(shell: &mut Shell<FakePlatform>) {
+fn open_popup_on_release(shell: &mut Shell<FakePlatform>) {
     let point = shell.platform().cursor;
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.platform_mut().release = Some(point);
+    let platform = shell.platform_mut();
+    let text = match &platform.current {
+        Some(current) if !current.text.trim().is_empty() => Some(current.text.clone()),
+        _ => match &platform.uia {
+            UiaRead::Text(text) if !text.trim().is_empty() => Some(text.clone()),
+            _ => platform
+                .classic
+                .clone()
+                .filter(|text| !text.trim().is_empty()),
+        },
+    };
+    // A fresh selection: empty the read first so a served signature from
+    // an earlier open cannot suppress this one.
+    platform.current = Some(CurrentSelection {
+        text: String::new(),
+        end: None,
+        password: false,
+        own_window: false,
+    });
+    shell.poll();
+    let platform = shell.platform_mut();
+    if let Some(text) = text {
+        platform.current = Some(CurrentSelection {
+            text,
+            end: Some(point),
+            password: false,
+            own_window: false,
+        });
+    }
+    platform.release = Some(point);
     shell.poll();
 }
 
 fn open_action_result(shell: &mut Shell<FakePlatform>) {
-    open_popup_via_selection_mode(shell);
+    open_popup_on_release(shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -4117,10 +3989,6 @@ fn the_capture_hotkey_grabs_the_screen_and_clears_the_bar_and_popup() {
     );
     assert!(shell.platform().capture_started);
     assert!(!shell.platform().popup_visible);
-    assert!(
-        !shell.selection_mode(),
-        "Selection mode waits for the Capture surface"
-    );
 }
 
 #[test]
@@ -4595,7 +4463,7 @@ fn an_uploaded_svg_is_accepted_and_an_invalid_file_is_rejected_with_a_message() 
     );
     let actions_path = folder.join("actions.tsv");
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::NewAction);
     shell.handle(ShellEvent::ActionSvgUpload);
 
@@ -4675,7 +4543,7 @@ fn creating_an_action_from_the_popup_takes_two_steps_and_it_appears_in_the_popup
     assert!(seeded.contains("Summarize"), "{seeded}");
     assert!(seeded.contains("Translate"), "{seeded}");
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     assert_eq!(
         shell.platform().popup_actions,
         ["Listen", "Summarize", "Translate"]
@@ -4754,7 +4622,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     let text = std::fs::read_to_string(&actions_path).expect("actions file");
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -4788,7 +4656,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     );
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
 
     let mut restarted_platform = FakePlatform::new();
@@ -4798,7 +4666,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
         FakeChat::new(FakeAnswer::Reply("Still edited.")),
         settings_path,
     );
-    open_popup_via_selection_mode(&mut restarted);
+    open_popup_on_release(&mut restarted);
     assert_eq!(
         restarted.platform().popup_actions,
         ["Summarize", "Translate"],
@@ -4820,7 +4688,7 @@ fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
         settings_path,
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Settings);
@@ -4855,14 +4723,14 @@ fn listen_superseding_an_llm_action_closes_the_waiting_result() {
         SpeechServices { speaker },
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
         shell.platform().result_visible,
         "the LLM action shows its waiting result"
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     assert!(
         !shell.platform().result_visible,
@@ -4896,7 +4764,7 @@ fn listen_on_selected_text_speaks_it_and_never_calls_the_llm() {
         SpeechServices { speaker },
     );
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
 
@@ -4926,7 +4794,7 @@ fn listen_on_selected_text_with_every_provider_unavailable_shows_the_notice() {
     ]));
     let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
 
-    open_popup_via_selection_mode(&mut shell);
+    open_popup_on_release(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |platform| platform.result_text.is_some());
 
@@ -4941,55 +4809,17 @@ fn listen_on_selected_text_with_every_provider_unavailable_shows_the_notice() {
 }
 
 #[test]
-fn dragging_over_selectable_text_shows_the_loupe_at_the_cursor() {
+fn dragging_normally_over_text_shows_no_loupe() {
+    // A plain text-selection drag never raises the Loupe; only
+    // its hotkey (and the color picker) shows it.
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Some selectable text".to_string());
     platform.dragging = true;
     platform.cursor = Point { x: 240, y: 180 };
     let mut shell = Shell::new(platform);
 
-    shell.handle(ShellEvent::SelectionModeHotkey);
     shell.poll();
-
-    assert!(
-        shell.platform().loupe_visible,
-        "the Loupe follows a text drag"
-    );
-    assert_eq!(
-        shell.platform().loupe_positions.last(),
-        Some(&Point { x: 240, y: 180 })
-    );
-
-    shell.platform_mut().cursor = Point { x: 310, y: 205 };
-    shell.poll();
-
-    assert_eq!(
-        shell.platform().loupe_positions.last(),
-        Some(&Point { x: 310, y: 205 }),
-        "the magnified view follows the cursor"
-    );
-}
-
-#[test]
-fn dragging_files_or_in_a_game_shows_no_loupe() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::NoSelection;
-    platform.cursor = Point { x: 240, y: 180 };
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectionModeHotkey);
-    shell.poll();
-    assert!(
-        !shell.platform().loupe_visible,
-        "Selection mode armed but no drag yet"
-    );
-
-    shell.platform_mut().dragging = true;
-    shell.poll();
-    assert!(
-        !shell.platform().loupe_visible,
-        "a file or game drag has no selectable text"
-    );
+    assert!(!shell.platform().loupe_visible);
 }
 
 #[test]

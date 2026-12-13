@@ -92,7 +92,6 @@ fn normalize_key(token: &str) -> Option<String> {
 pub struct Hotkeys {
     /// Opens and closes the Bar.
     pub bar: Chord,
-    pub selection_mode: Chord,
     pub capture: Chord,
     pub loupe: Chord,
     /// The dedicated chord whose double press is counted on Linux; a
@@ -107,7 +106,6 @@ impl Default for Hotkeys {
             // F-keys: Ctrl+Alt+<letter> is the AltGr layer on many
             // layouts (AltGr+Q types "@" in Spanish), so a letter
             // default would eat characters system-wide.
-            selection_mode: chord(true, true, false, false, "F9"),
             capture: chord(true, true, false, false, "F10"),
             loupe: chord(true, false, true, false, "L"),
             double_press: chord(true, true, false, false, "C"),
@@ -206,23 +204,14 @@ mod tests {
     #[test]
     fn the_defaults_are_comfortable_and_do_not_collide_with_alt_space() {
         let hotkeys = Hotkeys::default();
-        assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+F9");
         assert_eq!(hotkeys.capture.to_text(), "Ctrl+Alt+F10");
         assert_eq!(hotkeys.loupe.to_text(), "Ctrl+Shift+L");
         assert_eq!(hotkeys.double_press.to_text(), "Ctrl+Alt+C");
         assert_eq!(hotkeys.bar.to_text(), "Alt+Space");
-        for chord in [
-            &hotkeys.selection_mode,
-            &hotkeys.capture,
-            &hotkeys.loupe,
-            &hotkeys.double_press,
-        ] {
+        for chord in [&hotkeys.capture, &hotkeys.loupe, &hotkeys.double_press] {
             assert_ne!(chord.to_text(), "Alt+Space");
         }
-        assert_ne!(hotkeys.selection_mode, hotkeys.capture);
-        assert_ne!(hotkeys.selection_mode, hotkeys.loupe);
         assert_ne!(hotkeys.capture, hotkeys.loupe);
-        assert_ne!(hotkeys.selection_mode, hotkeys.double_press);
         assert_ne!(hotkeys.capture, hotkeys.double_press);
         assert_ne!(hotkeys.loupe, hotkeys.double_press);
     }

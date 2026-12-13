@@ -101,14 +101,20 @@ use crate::{
 };
 
 #[cfg(windows)]
+struct MagnifierLoupe {
+    hwnd: HWND,
+    last_source: Option<(i32, i32, i32, i32)>,
+    last_size: (i32, i32),
+}
+
+#[cfg(windows)]
 struct HotkeyIds {
     bar: u32,
-    selection_mode: Option<u32>,
     capture: Option<u32>,
     loupe: Option<u32>,
 }
 
-/// The virtual-screen bitmap and where it starts, kept while Selection mode is open.
+/// The virtual-screen bitmap and where it starts, kept while Capture is open.
 struct ScreenCapture {
     origin: Point,
     capture: Capture,
@@ -458,7 +464,6 @@ impl Desktop {
                 &weak,
                 ShellEvent::HotkeysChanged {
                     bar: hotkeys.bar.to_string(),
-                    selection_mode: hotkeys.selection_mode.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
                     double_press: hotkeys.double_press.to_string(),
@@ -756,7 +761,6 @@ impl ShellPlatform for Desktop {
             .map_err(|error| format!("Bar {}: {error}", hotkeys.bar.to_text()))?;
         let mut ids = HotkeyIds {
             bar: bar.id(),
-            selection_mode: None,
             capture: None,
             loupe: None,
         };
@@ -764,11 +768,6 @@ impl ShellPlatform for Desktop {
         let mut errors = Vec::new();
 
         for (slot, chord, id_slot) in [
-            (
-                "Selection mode",
-                &hotkeys.selection_mode,
-                &mut ids.selection_mode,
-            ),
             ("Capture", &hotkeys.capture, &mut ids.capture),
             ("Loupe", &hotkeys.loupe, &mut ids.loupe),
         ] {
@@ -819,9 +818,6 @@ impl ShellPlatform for Desktop {
     fn take_sequence_fired(&mut self) -> bool {
         false
     }
-
-    #[cfg(target_os = "linux")]
-    fn set_selection_mode(&mut self, _active: bool) {}
 
     #[cfg(target_os = "linux")]
     fn show_loupe(&mut self, _at: Point, _readout: bool) -> bool {
@@ -944,8 +940,6 @@ impl ShellPlatform for Desktop {
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
-        } else if Some(id) == ids.selection_mode {
-            Some(ShellEvent::SelectionModeHotkey)
         } else if Some(id) == ids.capture {
             Some(ShellEvent::CaptureHotkey)
         } else if Some(id) == ids.loupe {
@@ -976,11 +970,6 @@ impl ShellPlatform for Desktop {
         self.sequence_hook
             .as_mut()
             .is_some_and(SequenceHook::take_fired)
-    }
-
-    #[cfg(windows)]
-    fn set_selection_mode(&mut self, active: bool) {
-        self.selection.set_mode(active);
     }
 
     #[cfg(windows)]
@@ -1417,8 +1406,6 @@ impl ShellPlatform for Desktop {
             .set_capture_keyword(keywords.capture.as_str().into());
         self.settings
             .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
-        self.settings
-            .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings

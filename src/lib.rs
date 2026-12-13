@@ -116,8 +116,6 @@ pub trait ShellPlatform: SelectionProbe {
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String>;
     /// True when the sequence fired since the last poll.
     fn take_sequence_fired(&mut self) -> bool;
-    /// Installs or removes the mouse hook that tracks a drag in Selection mode.
-    fn set_selection_mode(&mut self, active: bool);
     /// Watches for finished mouse drags so the Popup can appear by itself.
     /// Platforms without a mouse hook keep the default no-op.
     fn set_auto_popup_watch(&mut self, _active: bool) {}
@@ -163,7 +161,7 @@ pub trait ShellPlatform: SelectionProbe {
     fn set_result_status(&mut self, text: &str);
     fn hide_result(&mut self);
     fn result_visible(&self) -> bool;
-    /// Grabs the virtual screen and shows the full-screen Selection mode
+    /// Grabs the virtual screen and shows the full-screen Capture
     /// surface; false when the screen could not be captured.
     fn begin_capture(&mut self) -> bool;
     /// Copies the delimited Capture image to the Clipboard.
@@ -242,9 +240,7 @@ pub trait ShellPlatform: SelectionProbe {
 pub enum ShellEvent {
     /// The Bar hotkey fired.
     Hotkey,
-    /// The Selection mode hotkey fired.
-    SelectionModeHotkey,
-    /// The Capture hotkey fired: grab the screen and start Selection mode.
+    /// The Capture hotkey fired: grab the screen and show the Capture surface.
     CaptureHotkey,
     /// The user finished delimiting a Capture; where the Popup opens.
     CaptureDelimited { capture: Capture, at: Point },
@@ -269,7 +265,6 @@ pub enum ShellEvent {
     /// The global hotkeys were edited in Settings.
     HotkeysChanged {
         bar: String,
-        selection_mode: String,
         capture: String,
         loupe: String,
         double_press: String,
@@ -405,11 +400,8 @@ pub struct Shell<P: ShellPlatform> {
     credentials: Box<dyn CredentialStore>,
     pending_ask: Option<PendingResult<Result<String, LlmError>>>,
     pending_test: Option<Receiver<Result<String, LlmError>>>,
-    selection_mode: bool,
     loupe_standalone: bool,
     color_picker: bool,
-    loupe_probe: Option<Point>,
-    loupe_text: bool,
     pending: Option<PendingSelection>,
     auto_candidate: Option<AutoCandidate>,
     /// The selection the automatic Popup currently belongs to; a settled
@@ -599,11 +591,8 @@ impl<P: ShellPlatform> Shell<P> {
             credentials: llm.credentials,
             pending_ask: None,
             pending_test: None,
-            selection_mode: false,
             loupe_standalone: false,
             color_picker: false,
-            loupe_probe: None,
-            loupe_text: false,
             pending: None,
             auto_candidate: None,
             auto_shown: None,
@@ -672,14 +661,6 @@ impl<P: ShellPlatform> Shell<P> {
                     self.display_current();
                 }
             }
-            ShellEvent::SelectionModeHotkey => {
-                if self.platform.popup_visible() {
-                    self.dismiss_popup();
-                    return;
-                }
-                self.selection_mode = !self.selection_mode;
-                self.platform.set_selection_mode(self.selection_mode);
-            }
             ShellEvent::DoubleChordHotkey => {
                 self.run_direct_shortcut(self.last_clipboard_text.clone())
             }
@@ -688,7 +669,6 @@ impl<P: ShellPlatform> Shell<P> {
                     self.platform.hide_bar();
                 }
                 self.dismiss_popup();
-                self.exit_selection_mode();
                 self.pending_capture_ocr = None;
                 if !self.platform.begin_capture() {
                     self.result = Some(ActionResult {
@@ -727,7 +707,6 @@ impl<P: ShellPlatform> Shell<P> {
                 } else if self.platform.bar_visible() {
                     self.platform.hide_bar();
                 }
-                self.exit_selection_mode();
             }
             ShellEvent::FocusLost => {
                 if self.platform.bar_visible() {
@@ -813,31 +792,21 @@ impl<P: ShellPlatform> Shell<P> {
             }
             ShellEvent::HotkeysChanged {
                 bar,
-                selection_mode,
                 capture,
                 loupe,
                 double_press,
             } => {
-                let (
-                    Some(bar),
-                    Some(selection_mode),
-                    Some(capture),
-                    Some(loupe),
-                    Some(double_press),
-                ) = (
+                let (Some(bar), Some(capture), Some(loupe), Some(double_press)) = (
                     Chord::parse(&bar),
-                    Chord::parse(&selection_mode),
                     Chord::parse(&capture),
                     Chord::parse(&loupe),
                     Chord::parse(&double_press),
-                )
-                else {
+                ) else {
                     eprintln!("ignored hotkey chords that are not supported");
                     return;
                 };
                 let hotkeys = Hotkeys {
                     bar,
-                    selection_mode,
                     capture,
                     loupe,
                     double_press,
@@ -1396,7 +1365,7 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
-    /// Drains background results and polls Selection mode; call from the event loop timer.
+    /// Drains background results and polls the automatic Popup and the Loupe; call from the event loop timer.
     pub fn poll(&mut self) {
         let sequence_fired = self.platform.take_sequence_fired();
         let first_copy = self.last_clipboard_text.clone();
@@ -1494,14 +1463,6 @@ impl<P: ShellPlatform> Shell<P> {
             }
         }
 
-        if self.selection_mode {
-            if let Some(point) = self.platform.take_selection_release() {
-                self.open_popup_at(point);
-            }
-            if self.selection_mode && self.platform.escape_pressed() {
-                self.exit_selection_mode();
-            }
-        }
         self.poll_auto_popup();
         self.refresh_loupe();
     }
@@ -1542,9 +1503,6 @@ impl<P: ShellPlatform> Shell<P> {
                 self.dismiss_popup();
                 return;
             }
-        }
-        if self.selection_mode {
-            return;
         }
         if self.color_picker {
             // The picker's own click must not replay as a selection later.
@@ -1787,31 +1745,6 @@ impl<P: ShellPlatform> Shell<P> {
         first_text
     }
 
-    /// Reads the selection at the point with the documented passes and opens
-    /// the Popup when text came back. Selection mode ends after one drag.
-    fn open_popup_at(&mut self, point: Point) {
-        self.exit_selection_mode();
-        if self.foreground_fullscreen() {
-            return;
-        }
-        let Some(selection) = selection::read_selection(&mut self.platform, point) else {
-            return;
-        };
-        let target = self.platform.selection_target(point);
-        self.pending = Some(PendingSelection {
-            text: selection.text,
-            target,
-            point,
-        });
-        self.pending_capture = None;
-        self.auto_candidate = None;
-        self.auto_shown = None;
-        self.auto_popup_open = false;
-        self.escape_was_down = self.platform.escape_pressed();
-        let entries: Vec<PopupItem> = self.actions.iter().map(PopupItem::from_action).collect();
-        self.platform.show_popup(&entries, true, point, true);
-    }
-
     /// Runs the Direct shortcut: the configured Action on the copied text,
     /// with no Popup. The hook carries no payload, so the text comes from
     /// the copy drained for this chord. Identity is verified against a
@@ -1881,7 +1814,6 @@ impl<P: ShellPlatform> Shell<P> {
             self.platform.show_result_at(&notice, false, anchor);
             return;
         };
-        self.exit_selection_mode();
         let target = self.platform.selection_target(anchor);
         self.pending = Some(PendingSelection {
             text: copied,
@@ -1914,7 +1846,6 @@ impl<P: ShellPlatform> Shell<P> {
         self.auto_candidate = None;
         self.pending = None;
         self.pending_capture = None;
-        self.exit_selection_mode();
     }
 
     fn new_action(&mut self) {
@@ -2039,15 +1970,7 @@ impl<P: ShellPlatform> Shell<P> {
         }
     }
 
-    fn exit_selection_mode(&mut self) {
-        if self.selection_mode {
-            self.selection_mode = false;
-            self.loupe_probe = None;
-            self.platform.set_selection_mode(false);
-        }
-    }
-
-    /// The standalone Loupe: fixed 3x following the cursor, dismissed by the
+    /// The standalone Loupe: fixed 1.75x following the cursor, dismissed by the
     /// same hotkey or Escape.
     fn toggle_standalone_loupe(&mut self) {
         if self.color_picker {
@@ -2059,7 +1982,6 @@ impl<P: ShellPlatform> Shell<P> {
     fn set_standalone_loupe(&mut self, active: bool) {
         self.loupe_standalone = active;
         if active {
-            self.exit_selection_mode();
             let point = self.platform.cursor();
             self.platform.show_loupe(point, false);
         } else {
@@ -2073,7 +1995,6 @@ impl<P: ShellPlatform> Shell<P> {
         if self.loupe_standalone {
             self.set_standalone_loupe(false);
         }
-        self.exit_selection_mode();
         self.platform.hide_bar();
         self.query.clear();
         self.platform.clear_query();
@@ -2128,35 +2049,13 @@ impl<P: ShellPlatform> Shell<P> {
         if self.loupe_standalone {
             if self.platform.escape_pressed() {
                 self.set_standalone_loupe(false);
-                self.loupe_shown_at = None;
             } else {
                 let point = self.platform.cursor();
-                if self.loupe_should_show(point) && !self.platform.show_loupe(point, false) {
-                    self.loupe_shown_at = None;
-                }
+                let _ = self.platform.show_loupe(point, false);
             }
             return;
         }
 
-        if self.selection_mode && self.platform.dragging() {
-            let point = self.platform.cursor();
-            let moved = match self.loupe_probe {
-                None => true,
-                Some(last) => (last.x - point.x).abs() + (last.y - point.y).abs() >= 6,
-            };
-            if moved {
-                self.loupe_probe = Some(point);
-                self.loupe_text = loupe::text_confirmed(&self.platform.uia_selection(point));
-            }
-            if self.loupe_text {
-                self.platform.show_loupe(point, false);
-            } else {
-                self.platform.hide_loupe();
-            }
-            return;
-        }
-
-        self.loupe_shown_at = None;
         self.platform.hide_loupe();
     }
 
@@ -2556,10 +2455,6 @@ impl<P: ShellPlatform> Shell<P> {
 
     pub fn settings_visible(&self) -> bool {
         self.platform.settings_visible()
-    }
-
-    pub fn selection_mode(&self) -> bool {
-        self.selection_mode
     }
 
     pub fn platform(&self) -> &P {
