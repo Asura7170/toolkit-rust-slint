@@ -79,6 +79,7 @@ struct FakePlatform {
     release: Option<Point>,
     double_click: Option<Point>,
     escape: bool,
+    escape_tap: Cell<bool>,
     cursor: Point,
     uia: UiaRead,
     classic: Option<String>,
@@ -174,6 +175,7 @@ impl FakePlatform {
             release: None,
             double_click: None,
             escape: false,
+            escape_tap: Cell::new(false),
             cursor: Point { x: 0, y: 0 },
             uia: UiaRead::NoSelection,
             classic: None,
@@ -216,6 +218,12 @@ impl FakePlatform {
             .last()
             .map(|(_, status)| status.as_str())
             .unwrap_or("")
+    }
+
+    /// Records one Escape tap, as a press shorter than a poll would:
+    /// read-once, separate from the held-key level.
+    fn tap_escape(&self) {
+        self.escape_tap.set(true);
     }
 
     /// Queues an external Clipboard change as the listener would deliver it.
@@ -596,7 +604,9 @@ impl SelectionProbe for FakePlatform {
     }
 
     fn escape_pressed(&self) -> bool {
-        self.escape
+        // Like GetAsyncKeyState: the tap bit is read-once, while the
+        // held-key level keeps reporting until the key is released.
+        self.escape || self.escape_tap.take()
     }
 
     fn cursor(&self) -> Point {
@@ -2810,6 +2820,30 @@ fn escape_pressed_before_the_popup_opens_does_not_dismiss_it() {
         "a new Escape pressed after opening dismisses it"
     );
     shell.platform_mut().escape = false;
+}
+
+#[test]
+fn an_escape_tap_before_the_popup_opens_does_not_dismiss_it_but_a_new_one_does() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    // A tap lands before any Popup exists, then the Popup opens.
+    shell.platform().tap_escape();
+    shell.poll();
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens");
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the tap from before opening does not dismiss it"
+    );
+
+    // A fresh tap after opening dismisses it.
+    shell.platform().tap_escape();
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "the new tap dismisses it");
 }
 
 #[test]
