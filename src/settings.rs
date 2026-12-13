@@ -150,6 +150,15 @@ impl Settings {
 impl Settings {
     pub fn from_text(text: &str) -> Self {
         let mut settings = Self::default();
+        // Files written before settings_version existed may carry the
+        // retired AltGr default; only versioned files may keep an
+        // explicit Ctrl+Alt+X choice.
+        let versioned = text.lines().any(|line| {
+            line.split_once('=').is_some_and(|(key, value)| {
+                key.trim() == "settings_version"
+                    && value.trim().parse::<u32>().is_ok_and(|v| v >= 2)
+            })
+        });
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -182,8 +191,9 @@ impl Settings {
                 }
                 "capture_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
-                        // Ctrl+Alt+X retired with the AltGr defaults.
-                        if chord.to_text() != "Ctrl+Alt+X" {
+                        // Ctrl+Alt+X retired with the AltGr defaults;
+                        // versioned files keep an explicit choice.
+                        if versioned || chord.to_text() != "Ctrl+Alt+X" {
                             settings.hotkeys.capture = chord;
                         }
                     }
@@ -269,7 +279,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
+            "settings_version=2\ncalculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -460,6 +470,18 @@ mod tests {
 
         let settings = Settings::from_text("capture_hotkey=Ctrl+Alt+F5\n");
         assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+F5");
+    }
+
+    #[test]
+    fn an_explicit_ctrl_alt_x_choice_survives_regardless_of_line_order() {
+        let settings = Settings::from_text("settings_version=2\ncapture_hotkey=Ctrl+Alt+X\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+X");
+
+        let settings = Settings::from_text("capture_hotkey=Ctrl+Alt+X\nsettings_version=2\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+X");
+
+        let round_tripped = Settings::from_text(&settings.to_text());
+        assert_eq!(round_tripped.hotkeys.capture.to_text(), "Ctrl+Alt+X");
     }
 
     #[test]
