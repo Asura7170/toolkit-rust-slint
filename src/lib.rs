@@ -552,7 +552,8 @@ impl<P: ShellPlatform> Shell<P> {
         if let Err(error) = platform.register_hotkeys(&settings.hotkeys) {
             eprintln!("the global hotkeys are unavailable: {error}");
         }
-        if let Err(error) = platform.set_sequences(&settings.sequences) {
+        let installed = Self::installed_sequences(&settings.sequences, settings.auto_popup_enabled);
+        if let Err(error) = platform.set_sequences(&installed) {
             eprintln!("the Popup sequence is unavailable: {error}");
         }
         platform.set_auto_popup_watch(settings.auto_popup_enabled);
@@ -862,9 +863,13 @@ impl<P: ShellPlatform> Shell<P> {
                     ..self.settings.sequences.clone()
                 };
                 let previous = self.settings.sequences.clone();
-                if let Err(error) = self.platform.set_sequences(&sequences) {
+                let installed =
+                    Self::installed_sequences(&sequences, self.settings.auto_popup_enabled);
+                if let Err(error) = self.platform.set_sequences(&installed) {
                     eprintln!("could not install the Popup sequence: {error}");
-                    if let Err(restore) = self.platform.set_sequences(&previous) {
+                    let restored =
+                        Self::installed_sequences(&previous, self.settings.auto_popup_enabled);
+                    if let Err(restore) = self.platform.set_sequences(&restored) {
                         eprintln!("could not restore the previous Popup sequence: {restore}");
                     }
                     return;
@@ -875,6 +880,10 @@ impl<P: ShellPlatform> Shell<P> {
             ShellEvent::AutoPopupChanged(enabled) => {
                 self.settings.auto_popup_enabled = enabled;
                 self.platform.set_auto_popup_watch(enabled);
+                let installed = Self::installed_sequences(&self.settings.sequences, enabled);
+                if let Err(error) = self.platform.set_sequences(&installed) {
+                    eprintln!("could not install the Popup sequence: {error}");
+                }
                 self.save_settings();
             }
             ShellEvent::AutostartChanged(enabled) => match self.platform.set_autostart(enabled) {
@@ -1798,6 +1807,16 @@ impl<P: ShellPlatform> Shell<P> {
         });
         self.pending_capture = None;
         self.run_action(index);
+    }
+
+    /// The sequences actually installed on the platform: the raw
+    /// preference gated by the master toggle, so with the feature off
+    /// the hook is never installed and no second Ctrl+C is swallowed.
+    /// The persisted settings keep the raw preference.
+    fn installed_sequences(sequences: &Sequences, auto_popup_enabled: bool) -> Sequences {
+        let mut installed = sequences.clone();
+        installed.enabled = sequences.enabled && auto_popup_enabled;
+        installed
     }
 
     /// Catalog index of the configured Direct shortcut Action: the

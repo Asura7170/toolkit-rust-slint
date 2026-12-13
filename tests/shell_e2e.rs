@@ -1921,6 +1921,80 @@ fn starting_installs_the_default_popup_sequence() {
 }
 
 #[test]
+fn the_master_toggle_gates_the_installed_sequence_without_changing_the_preference() {
+    let mut shell = Shell::new(FakePlatform::new());
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master on at startup installs the raw preference"
+    );
+
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master off uninstalls the hook so no second Ctrl+C is lost"
+    );
+    assert!(
+        shell.settings().sequences.enabled,
+        "the raw sequence preference persists unchanged"
+    );
+    assert!(!shell.settings().auto_popup_enabled);
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Translate".to_string(),
+    });
+    assert!(
+        shell.settings().sequences.enabled,
+        "the raw preference is still enabled"
+    );
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "a sequence change while the master is off stays uninstalled"
+    );
+
+    shell.handle(ShellEvent::AutoPopupChanged(true));
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master back on reinstalls the raw preference"
+    );
+
+    let mut settings = Settings::default();
+    settings.auto_popup_enabled = false;
+    let shell = Shell::with_settings(FakePlatform::new(), settings, None);
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "startup with the master off never installs the hook"
+    );
+    assert!(shell.settings().sequences.enabled);
+}
+
+#[test]
 fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
     let mut shell = Shell::new(FakePlatform::new());
 
