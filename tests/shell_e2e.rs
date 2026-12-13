@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use toolkit::capture::Capture;
@@ -647,6 +647,54 @@ impl ChatClient for FakeChat {
             FakeAnswer::Unreachable => Err(LlmError::Unreachable),
             FakeAnswer::Panics => panic!("the endpoint thread died"),
         }
+    }
+}
+
+/// A chat client whose replies wait for the gate to open, so a test
+/// can hold an LLM answer in flight across another chord.
+struct SlowChat {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    calls: Mutex<Vec<String>>,
+    returned: Mutex<usize>,
+}
+
+impl SlowChat {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new((Mutex::new(false), Condvar::new())),
+            calls: Mutex::new(Vec::new()),
+            returned: Mutex::new(0),
+        })
+    }
+
+    fn open(&self) {
+        let (lock, ready) = &*self.gate;
+        *lock.lock().expect("slow chat gate") = true;
+        ready.notify_all();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("slow chat calls").clone()
+    }
+
+    fn returned(&self) -> usize {
+        *self.returned.lock().expect("slow chat returned")
+    }
+}
+
+impl ChatClient for SlowChat {
+    fn chat(&self, _config: &LlmConfig, _api_key: &str, prompt: &str) -> Result<String, LlmError> {
+        self.calls
+            .lock()
+            .expect("slow chat calls")
+            .push(prompt.to_string());
+        let (lock, ready) = &*self.gate;
+        let mut open = lock.lock().expect("slow chat gate");
+        while !*open {
+            open = ready.wait(open).expect("slow chat gate");
+        }
+        *self.returned.lock().expect("slow chat returned") += 1;
+        Ok("Hola".to_string())
     }
 }
 
@@ -1887,6 +1935,95 @@ fn an_unknown_direct_action_notices_instead_of_running_another_action() {
     assert!(text.contains("no longer exists"), "{text}");
     assert!(chat.calls().is_empty(), "no other Action runs in silence");
     assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn a_missing_direct_action_supersedes_an_in_flight_answer_before_it_notices() {
+    let chat = SlowChat::new();
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = Shell::with_llm(
+        platform,
+        configured_settings(),
+        None,
+        LlmServices {
+            client: chat.clone(),
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+    );
+    shell.poll();
+    let started = Instant::now();
+    while chat.calls().len() < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the LLM call never started"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The configured Action is renamed away while its answer is in
+    // flight, then the chord fires again.
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    let notice = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("the missing Action is explained");
+    assert!(notice.contains("Renamed away"), "{notice}");
+
+    // The stale answer arrives: it must not overwrite the notice.
+    chat.open();
+    let started = Instant::now();
+    while chat.returned() < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stale reply never returned"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some(notice.as_str()),
+        "the notice survives the stale reply"
+    );
+    assert_eq!(chat.calls().len(), 1, "no other Action ran");
+
+    // A chord with a valid Action completes normally afterwards.
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Translate".to_string(),
+    });
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+    assert_eq!(chat.calls().len(), 2);
 }
 
 #[test]

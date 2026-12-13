@@ -1786,6 +1786,9 @@ impl<P: ShellPlatform> Shell<P> {
             .and_then(|current| current.end)
             .unwrap_or(point);
         let Some(index) = self.direct_action_index() else {
+            // Supersede first: an in-flight answer for the old Action
+            // must not overwrite this notice when it lands.
+            self.supersede_action();
             let notice = format!(
                 "The Direct shortcut Action \"{}\" no longer exists. Choose another Action in Settings.",
                 self.settings.sequences.direct_action
