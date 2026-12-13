@@ -2522,26 +2522,35 @@ fn notices_show_no_result_window_while_fullscreen_is_in_front() {
 }
 
 #[test]
-fn a_failed_listen_shows_no_notice_while_fullscreen_is_in_front() {
-    let speaker = Arc::new(FakeSpeaker {
-        spoken: Arc::new(Mutex::new(Vec::new())),
-        failure: Some("Speech is unavailable: no provider could speak.".to_string()),
-        voices: Vec::new(),
-    });
-    let recorded = Arc::clone(&speaker.spoken);
-    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+fn a_failed_listen_notices_except_while_fullscreen_is_in_front() {
+    // Deterministic phases driven through handle(), with no speech
+    // worker in between: the same failure notices without fullscreen
+    // and stays silent with it.
+    let mut shell = Shell::new(FakePlatform::new());
 
-    open_popup_via_selection_mode(&mut shell);
-    shell.handle(ShellEvent::PopupAction(0));
+    shell.handle(ShellEvent::SelectionSpeechFinished(Err(
+        "Speech is unavailable: no provider could speak.".to_string(),
+    )));
+    assert!(shell.platform().result_visible, "the failure is noticed");
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Speech is unavailable: no provider could speak.")
+    );
+
+    shell.handle(ShellEvent::ResultClosed);
     shell.platform_mut().fullscreen = true;
-    poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
-    shell.poll();
-
+    shell.handle(ShellEvent::SelectionSpeechFinished(Err(
+        "Speech is unavailable: a different failure.".to_string(),
+    )));
     assert!(
         !shell.platform().result_visible,
         "no notice over fullscreen"
     );
-    assert_eq!(shell.platform().result_text, None);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Speech is unavailable: no provider could speak."),
+        "the fullscreen failure replaced nothing"
+    );
     assert_eq!(
         shell.platform().result_anchor,
         None,
