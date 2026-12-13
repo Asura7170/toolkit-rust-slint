@@ -164,7 +164,11 @@ impl Settings {
                 }
                 "selection_mode_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
-                        settings.hotkeys.selection_mode = chord;
+                        // The old Ctrl+Alt+Q default is AltGr+Q on
+                        // layouts like Spanish ("@"): retired on load.
+                        if chord.to_text() != "Ctrl+Alt+Q" {
+                            settings.hotkeys.selection_mode = chord;
+                        }
                     }
                     continue;
                 }
@@ -188,7 +192,10 @@ impl Settings {
                 }
                 "capture_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
-                        settings.hotkeys.capture = chord;
+                        // Ctrl+Alt+X retired with the AltGr defaults.
+                        if chord.to_text() != "Ctrl+Alt+X" {
+                            settings.hotkeys.capture = chord;
+                        }
                     }
                     continue;
                 }
@@ -443,8 +450,8 @@ mod tests {
         let settings = Settings::default();
         let text = settings.to_text();
 
-        assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
-        assert!(text.contains("capture_hotkey=Ctrl+Alt+X"), "{text}");
+        assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+F9"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Alt+F10"), "{text}");
         assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
         assert_eq!(
             Settings::from_text("emoji=e\n").hotkeys,
@@ -464,6 +471,17 @@ mod tests {
     }
 
     #[test]
+    fn the_retired_altgr_hotkey_defaults_fall_back_to_the_new_ones() {
+        let settings =
+            Settings::from_text("selection_mode_hotkey=Ctrl+Alt+Q\ncapture_hotkey=Ctrl+Alt+X\n");
+        assert_eq!(settings.hotkeys.selection_mode.to_text(), "Ctrl+Alt+F9");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+F10");
+
+        let settings = Settings::from_text("selection_mode_hotkey=Ctrl+Alt+F5\n");
+        assert_eq!(settings.hotkeys.selection_mode.to_text(), "Ctrl+Alt+F5");
+    }
+
+    #[test]
     fn a_retired_selected_text_key_is_ignored_on_load() {
         let settings = Settings::from_text("selected_text_hotkey=Ctrl+Alt+W\n");
 
@@ -479,8 +497,8 @@ mod tests {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
                 bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
-                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
-                capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
+                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+F5").expect("chord"),
+                capture: crate::hotkeys::Chord::parse("Ctrl+Alt+F6").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
                 double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
             },
