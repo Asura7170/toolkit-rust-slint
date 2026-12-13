@@ -1547,6 +1547,59 @@ fn unavailable_voice_explains_itself_in_the_anchored_result_window() {
     );
 }
 
+#[test]
+fn a_stale_voice_failure_does_not_overwrite_a_newer_direct_result() {
+    let speaker = GatedSpeaker::failing("Speech is unavailable: no voices are installed.");
+    let spoken = Arc::clone(&speaker.spoken);
+    let returned = Arc::clone(&speaker.returned);
+    let gate = Arc::clone(&speaker);
+    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(0));
+    let started = Instant::now();
+    while spoken.lock().expect("spoken").is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "Listen never started"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // A Direct shortcut completes a newer result while the voice
+    // failure is still in flight.
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Read me.".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Selected text.")
+    });
+
+    // The stale failure lands: the newer result stays.
+    gate.open();
+    let started = Instant::now();
+    while *returned.lock().expect("returned") < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the voice failure never returned"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Selected text."),
+        "the stale voice error does not overwrite the Direct result"
+    );
+}
+
 fn direct_chord_shell(live: &str, copied: &str, chat: Arc<FakeChat>) -> Shell<FakePlatform> {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text(live.to_string());
@@ -3572,6 +3625,56 @@ impl Speaker for FakeSpeaker {
         _provider: ProviderKind,
     ) -> Result<Vec<Voice>, String> {
         Ok(self.voices.clone())
+    }
+}
+
+/// A speaker whose failure waits for the gate, so a test can land a
+/// newer Direct result before the stale voice error arrives.
+struct GatedSpeaker {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    spoken: Arc<Mutex<Vec<String>>>,
+    returned: Arc<Mutex<usize>>,
+    failure: String,
+}
+
+impl GatedSpeaker {
+    fn failing(failure: &str) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new((Mutex::new(false), Condvar::new())),
+            spoken: Arc::new(Mutex::new(Vec::new())),
+            returned: Arc::new(Mutex::new(0)),
+            failure: failure.to_string(),
+        })
+    }
+
+    fn open(&self) {
+        let (lock, ready) = &*self.gate;
+        *lock.lock().expect("gated speaker gate") = true;
+        ready.notify_all();
+    }
+}
+
+impl Speaker for GatedSpeaker {
+    fn speak(&self, _settings: &SpeechSettings, text: &str) -> Result<(), String> {
+        self.spoken
+            .lock()
+            .expect("gated speaker")
+            .push(text.to_string());
+        let (lock, ready) = &*self.gate;
+        let mut open = lock.lock().expect("gated speaker gate");
+        while !*open {
+            open = ready.wait(open).expect("gated speaker gate");
+        }
+        *self.returned.lock().expect("gated speaker returned") += 1;
+        Err(self.failure.clone())
+    }
+
+    fn voices(
+        &self,
+        _settings: &SpeechSettings,
+        _provider: ProviderKind,
+    ) -> Result<Vec<Voice>, String> {
+        Ok(Vec::new())
     }
 }
 

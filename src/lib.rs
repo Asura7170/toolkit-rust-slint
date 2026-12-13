@@ -432,7 +432,10 @@ pub struct Shell<P: ShellPlatform> {
     result: Option<ActionResult>,
     speaker: Arc<dyn Speaker>,
     pending_speech: Option<Receiver<Result<(), String>>>,
-    pending_selection_speech: Option<Receiver<Result<(), String>>>,
+    pending_selection_speech: Option<PendingResult<Result<(), String>>>,
+    /// Bumped when a newer result supersedes Listen, so its late voice
+    /// failure cannot overwrite that result.
+    selection_speech_generation: u64,
     /// Where the Popup was when Listen started speaking the selection:
     /// a voice failure explains itself there.
     selection_speech_anchor: Option<Point>,
@@ -609,6 +612,7 @@ impl<P: ShellPlatform> Shell<P> {
             speaker: speech.speaker,
             pending_speech: None,
             pending_selection_speech: None,
+            selection_speech_generation: 0,
             selection_speech_anchor: None,
             pending_voices: None,
             speech_voices: Vec::new(),
@@ -1282,7 +1286,12 @@ impl<P: ShellPlatform> Shell<P> {
         std::thread::spawn(move || {
             let _ = sender.send(speaker.speak(&settings, &text));
         });
-        self.pending_selection_speech = Some(receiver);
+        self.selection_speech_generation = self.selection_speech_generation.wrapping_add(1);
+        let generation = self.selection_speech_generation;
+        self.pending_selection_speech = Some(PendingResult {
+            generation,
+            receiver,
+        });
         self.selection_speech_anchor = at;
     }
 
@@ -1438,11 +1447,19 @@ impl<P: ShellPlatform> Shell<P> {
                 Err(TryRecvError::Disconnected) => {}
             }
         }
-        if let Some(receiver) = self.pending_selection_speech.take() {
-            match receiver.try_recv() {
-                Ok(result) => self.handle(ShellEvent::SelectionSpeechFinished(result)),
-                Err(TryRecvError::Empty) => self.pending_selection_speech = Some(receiver),
-                Err(TryRecvError::Disconnected) => self.selection_speech_anchor = None,
+        if let Some(pending) = self.pending_selection_speech.take() {
+            match pending.receiver.try_recv() {
+                Ok(result) => {
+                    if pending.generation == self.selection_speech_generation {
+                        self.handle(ShellEvent::SelectionSpeechFinished(result));
+                    }
+                }
+                Err(TryRecvError::Empty) => self.pending_selection_speech = Some(pending),
+                Err(TryRecvError::Disconnected) => {
+                    if pending.generation == self.selection_speech_generation {
+                        self.selection_speech_anchor = None;
+                    }
+                }
             }
         }
         if let Some(pending) = self.pending_voices.take() {
@@ -2107,6 +2124,9 @@ impl<P: ShellPlatform> Shell<P> {
             self.listen_to_selection(selection.text, Some(selection.point));
             return;
         }
+        // A newer Action result supersedes any Listen still in flight:
+        // its stale voice failure must not overwrite this result.
+        self.selection_speech_generation = self.selection_speech_generation.wrapping_add(1);
 
         self.inflight = Some(selection.clone());
 
