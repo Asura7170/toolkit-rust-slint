@@ -1662,10 +1662,15 @@ impl<P: ShellPlatform> Shell<P> {
         if text.is_empty() {
             self.clear_auto_candidate();
             if current.text.is_empty() {
-                // A genuinely empty external selection: the served
-                // selection is gone, so re-selecting it later can open.
+                // A genuinely empty external selection (the user typed
+                // the selection away): the served selection is gone,
+                // so re-selecting it later can open, and an open
+                // automatic Popup goes with it.
                 self.auto_shown = None;
                 self.auto_baseline_pending = false;
+                if self.auto_popup_open && self.platform.popup_visible() {
+                    self.dismiss_popup();
+                }
             }
             return;
         }
