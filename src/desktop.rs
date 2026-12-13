@@ -66,7 +66,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
@@ -141,8 +142,6 @@ pub struct Desktop {
     #[cfg(windows)]
     clipboard_listener: crate::win_clipboard::ClipboardListener,
     loupe_last: Option<Point>,
-    #[cfg(windows)]
-    loupe_pinned: bool,
     #[cfg(target_os = "linux")]
     portal_events: std::sync::mpsc::Receiver<crate::ShellEvent>,
     #[cfg(target_os = "linux")]
@@ -208,8 +207,6 @@ impl Desktop {
             #[cfg(windows)]
             clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
             loupe_last: None,
-            #[cfg(windows)]
-            loupe_pinned: false,
             #[cfg(target_os = "linux")]
             portal_events,
             #[cfg(target_os = "linux")]
@@ -262,6 +259,31 @@ impl Desktop {
             } else {
                 style & !(WS_EX_NOACTIVATE as isize)
             };
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
+    }
+
+    /// Puts WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED on
+    /// the Loupe's native window: never focused, and transparent to
+    /// hit-testing so the cursor and clicks reach the app underneath.
+    #[cfg(windows)]
+    fn style_loupe(&self) {
+        self.loupe.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = style
+                | WS_EX_NOACTIVATE as isize
+                | WS_EX_TRANSPARENT as isize
+                | WS_EX_LAYERED as isize;
             if styled != style {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
             }
@@ -1073,30 +1095,17 @@ impl ShellPlatform for Desktop {
             }
         }
         if !self.loupe.window().is_visible() {
+            // Before the show: winit rewrites the exstyle on hide, so
+            // the click-through bits from a previous appearance may be
+            // gone by now.
+            self.style_loupe();
             if let Err(error) = self.loupe.show() {
                 eprintln!("could not show the Loupe: {error}");
             }
         }
-        if !self.loupe_pinned {
-            // The Loupe must never take the keyboard focus from the app being
-            // read or sampled; winit later re-shows would activate otherwise.
-            self.loupe_pinned = self
-                .loupe
-                .window()
-                .with_winit_window(|window| unsafe {
-                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let Ok(handle) = window.window_handle() else {
-                        return;
-                    };
-                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                        return;
-                    };
-                    let hwnd = handle.hwnd.get() as HWND;
-                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
-                })
-                .is_some();
-        }
+        // Every show: the Loupe sits under the cursor, so it must never
+        // take focus, hit-test, or block clicks meant for the app below.
+        self.style_loupe();
         true
     }
 
