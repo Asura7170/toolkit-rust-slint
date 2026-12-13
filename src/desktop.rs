@@ -57,7 +57,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 #[cfg(windows)]
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 #[cfg(windows)]
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
@@ -65,9 +65,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowThreadProcessId,
+    IsWindow, SetForegroundWindow, SetWindowDisplayAffinity, SetWindowLongPtrW, WindowFromPoint,
+    GWL_EXSTYLE, WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
@@ -101,14 +101,20 @@ use crate::{
 };
 
 #[cfg(windows)]
+struct MagnifierLoupe {
+    hwnd: HWND,
+    last_source: Option<(i32, i32, i32, i32)>,
+    last_size: (i32, i32),
+}
+
+#[cfg(windows)]
 struct HotkeyIds {
     bar: u32,
-    selection_mode: Option<u32>,
     capture: Option<u32>,
     loupe: Option<u32>,
 }
 
-/// The virtual-screen bitmap and where it starts, kept while Selection mode is open.
+/// The virtual-screen bitmap and where it starts, kept while Capture is open.
 struct ScreenCapture {
     origin: Point,
     capture: Capture,
@@ -138,10 +144,15 @@ pub struct Desktop {
     sequence_hook: Option<SequenceHook>,
     #[cfg(windows)]
     previous_foreground: Option<HWND>,
+    #[cfg(windows)]
+    loupe_point: Option<Point>,
+    #[cfg(windows)]
+    loupe_magnifier: Option<MagnifierLoupe>,
+    #[cfg(windows)]
+    loupe_magnifier_failed: bool,
     icons: HashMap<IconSource, slint::Image>,
     #[cfg(windows)]
     clipboard_listener: crate::win_clipboard::ClipboardListener,
-    loupe_last: Option<Point>,
     #[cfg(target_os = "linux")]
     portal_events: std::sync::mpsc::Receiver<crate::ShellEvent>,
     #[cfg(target_os = "linux")]
@@ -203,10 +214,15 @@ impl Desktop {
             sequence_hook: None,
             #[cfg(windows)]
             previous_foreground: None,
+            #[cfg(windows)]
+            loupe_point: None,
+            #[cfg(windows)]
+            loupe_magnifier: None,
+            #[cfg(windows)]
+            loupe_magnifier_failed: false,
             icons: HashMap::new(),
             #[cfg(windows)]
             clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
-            loupe_last: None,
             #[cfg(target_os = "linux")]
             portal_events,
             #[cfg(target_os = "linux")]
@@ -287,7 +303,183 @@ impl Desktop {
             if styled != style {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
             }
+            // The magnified surface must never include the Loupe
+            // itself: centered on the cursor, it would magnify its
+            // own window in a feedback loop.
+            // Only when missing: re-setting it every show makes DWM
+            // recompose the window, which reads as flicker.
+            let mut affinity = 0u32;
+            if GetWindowDisplayAffinity(hwnd, &mut affinity) != 0
+                && affinity != WDA_EXCLUDEFROMCAPTURE
+            {
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            }
         });
+    }
+
+    /// Windows Magnification API path: a live DWM magnifier child
+    /// window follows the cursor, so movement and scrolling render
+    /// from the composited screen surface with system smoothing —
+    /// no per-frame capture, scaling, or repaint on our side.
+    /// False when the API cannot be created: the Loupe stays hidden.
+    #[cfg(windows)]
+    fn magnifier_loupe(&mut self, at: Point, readout: bool, size: slint::PhysicalSize) -> bool {
+        use windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics;
+        let scale = self.loupe.window().scale_factor();
+        let border = scale.round().max(1.0) as i32;
+        let strip = if readout {
+            (24.0 * scale).round() as i32
+        } else {
+            0
+        };
+        let child_w = size.width as i32 - 2 * border;
+        let child_h = size.height as i32 - 2 * border - strip;
+        if child_w <= 0 || child_h <= 0 {
+            return false;
+        }
+        if self.loupe_magnifier.is_none() {
+            if !mag_initialize() {
+                self.loupe_magnifier_failed = true;
+                return false;
+            }
+            let mut parent: Option<*mut std::ffi::c_void> = None;
+            self.loupe.window().with_winit_window(|window| {
+                use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                if let Ok(handle) = window.window_handle() {
+                    if let RawWindowHandle::Win32(handle) = handle.as_raw() {
+                        parent = Some(handle.hwnd.get() as *mut std::ffi::c_void);
+                    }
+                }
+            });
+            let Some(parent) = parent else {
+                self.loupe_magnifier_failed = true;
+                return false;
+            };
+            let created = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                    windows::Win32::UI::WindowsAndMessaging::WINDOW_EX_STYLE(0),
+                    windows::core::w!("Magnifier"),
+                    windows::core::PCWSTR::null(),
+                    windows::Win32::UI::WindowsAndMessaging::WS_CHILD
+                        | windows::Win32::UI::WindowsAndMessaging::WS_VISIBLE,
+                    border,
+                    border,
+                    child_w,
+                    child_h,
+                    Some(windows::Win32::Foundation::HWND(parent)),
+                    None,
+                    None,
+                    None,
+                )
+            };
+            let Ok(hwnd) = created else {
+                self.loupe_magnifier_failed = true;
+                return false;
+            };
+            if hwnd.0.is_null() {
+                self.loupe_magnifier_failed = true;
+                return false;
+            }
+            self.loupe_magnifier = Some(MagnifierLoupe {
+                hwnd: hwnd.0,
+                last_source: None,
+                last_size: (0, 0),
+            });
+            mag_set_smoothing(hwnd.0, false);
+        }
+        let source_w = ((child_w as f32 / 1.75).round() as i32).max(1);
+        let source_h = ((child_h as f32 / 1.75).round() as i32).max(1);
+        let hwnd = self.loupe_magnifier.as_ref().expect("created above").hwnd;
+        let win = windows::Win32::Foundation::HWND(hwnd);
+        let resized = self
+            .loupe_magnifier
+            .as_ref()
+            .expect("created above")
+            .last_size
+            != (child_w, child_h);
+        if resized {
+            let _ = unsafe {
+                windows::Win32::UI::WindowsAndMessaging::SetWindowPos(
+                    win,
+                    None,
+                    border,
+                    border,
+                    child_w,
+                    child_h,
+                    windows::Win32::UI::WindowsAndMessaging::SWP_NOACTIVATE
+                        | windows::Win32::UI::WindowsAndMessaging::SWP_NOZORDER,
+                )
+            };
+            let radius = (8.0 * scale).round() as i32;
+            let region = unsafe {
+                windows::Win32::Graphics::Gdi::CreateRoundRectRgn(
+                    0,
+                    0,
+                    child_w + 1,
+                    child_h + 1,
+                    2 * radius,
+                    2 * radius,
+                )
+            };
+            let _ = unsafe { windows::Win32::Graphics::Gdi::SetWindowRgn(win, Some(region), true) };
+            let transform = MagAffine {
+                m: [
+                    [child_w as f32 / source_w as f32, 0.0, 0.0],
+                    [0.0, child_h as f32 / source_h as f32, 0.0],
+                    [0.0, 0.0, 1.0],
+                ],
+            };
+            if unsafe { MagSetWindowTransform(hwnd, &transform) } == 0 {
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(win) };
+                self.loupe_magnifier = None;
+                self.loupe_magnifier_failed = true;
+                return false;
+            }
+            self.loupe_magnifier
+                .as_mut()
+                .expect("created above")
+                .last_size = (child_w, child_h);
+        }
+        let (vx, vw) = unsafe {
+            (
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_XVIRTUALSCREEN),
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CXVIRTUALSCREEN),
+            )
+        };
+        let (vy, vh) = unsafe {
+            (
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_YVIRTUALSCREEN),
+                GetSystemMetrics(windows::Win32::UI::WindowsAndMessaging::SM_CYVIRTUALSCREEN),
+            )
+        };
+        let left = (at.x - source_w / 2).clamp(vx, (vx + vw - source_w).max(vx));
+        let top = (at.y - source_h / 2).clamp(vy, (vy + vh - source_h).max(vy));
+        let rect = (left, top, left + source_w, top + source_h);
+        if self
+            .loupe_magnifier
+            .as_ref()
+            .expect("created above")
+            .last_source
+            != Some(rect)
+        {
+            let source = RECT {
+                left: rect.0,
+                top: rect.1,
+                right: rect.2,
+                bottom: rect.3,
+            };
+            if unsafe { MagSetWindowSource(hwnd, &source) } == 0 {
+                let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(win) };
+                self.loupe_magnifier = None;
+                self.loupe_magnifier_failed = true;
+                return false;
+            }
+            self.loupe_magnifier
+                .as_mut()
+                .expect("created above")
+                .last_source = Some(rect);
+        }
+        true
     }
 
     /// The next shell event delivered by a portal thread, if any.
@@ -458,7 +650,6 @@ impl Desktop {
                 &weak,
                 ShellEvent::HotkeysChanged {
                     bar: hotkeys.bar.to_string(),
-                    selection_mode: hotkeys.selection_mode.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
                     double_press: hotkeys.double_press.to_string(),
@@ -756,7 +947,6 @@ impl ShellPlatform for Desktop {
             .map_err(|error| format!("Bar {}: {error}", hotkeys.bar.to_text()))?;
         let mut ids = HotkeyIds {
             bar: bar.id(),
-            selection_mode: None,
             capture: None,
             loupe: None,
         };
@@ -764,11 +954,6 @@ impl ShellPlatform for Desktop {
         let mut errors = Vec::new();
 
         for (slot, chord, id_slot) in [
-            (
-                "Selection mode",
-                &hotkeys.selection_mode,
-                &mut ids.selection_mode,
-            ),
             ("Capture", &hotkeys.capture, &mut ids.capture),
             ("Loupe", &hotkeys.loupe, &mut ids.loupe),
         ] {
@@ -819,9 +1004,6 @@ impl ShellPlatform for Desktop {
     fn take_sequence_fired(&mut self) -> bool {
         false
     }
-
-    #[cfg(target_os = "linux")]
-    fn set_selection_mode(&mut self, _active: bool) {}
 
     #[cfg(target_os = "linux")]
     fn show_loupe(&mut self, _at: Point, _readout: bool) -> bool {
@@ -944,8 +1126,6 @@ impl ShellPlatform for Desktop {
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
-        } else if Some(id) == ids.selection_mode {
-            Some(ShellEvent::SelectionModeHotkey)
         } else if Some(id) == ids.capture {
             Some(ShellEvent::CaptureHotkey)
         } else if Some(id) == ids.loupe {
@@ -976,11 +1156,6 @@ impl ShellPlatform for Desktop {
         self.sequence_hook
             .as_mut()
             .is_some_and(SequenceHook::take_fired)
-    }
-
-    #[cfg(windows)]
-    fn set_selection_mode(&mut self, active: bool) {
-        self.selection.set_mode(active);
     }
 
     #[cfg(windows)]
@@ -1073,20 +1248,22 @@ impl ShellPlatform for Desktop {
             self.hide_loupe();
             return false;
         }
-        // Move the window onto the cursor before capturing, so its previous
-        // position can never fall inside the new crop.
+        // The Magnification API renders the live screen surface
+        // itself, so no capture or repaint of ours can flicker or
+        // go stale: scrolling under a still cursor just works.
         let size = self.loupe.window().size();
+        if self.loupe_magnifier_failed || !self.magnifier_loupe(at, readout, size) {
+            self.hide_loupe();
+            return false;
+        }
         let (x, y) =
             loupe::centered_position(at, size.width as i32, size.height as i32, work_area_at(at));
-        self.loupe
-            .window()
-            .set_position(PhysicalPosition::new(x, y));
-        if self.loupe_last != Some(at) {
-            if let Some(frame) = capture_around(at) {
-                self.loupe.set_frame(frame);
-            }
-            self.loupe_last = Some(at);
+        if self.loupe_point != Some(at) {
+            self.loupe
+                .window()
+                .set_position(PhysicalPosition::new(x, y));
         }
+        self.loupe_point = Some(at);
         self.loupe.set_readout_visible(readout);
         if readout {
             if let Some(pixel) = pixel_at(at) {
@@ -1116,7 +1293,7 @@ impl ShellPlatform for Desktop {
                 eprintln!("could not hide the Loupe: {error}");
             }
         }
-        self.loupe_last = None;
+        self.loupe_point = None;
     }
 
     #[cfg(target_os = "linux")]
@@ -1127,7 +1304,6 @@ impl ShellPlatform for Desktop {
                 eprintln!("could not hide the Loupe: {error}");
             }
         }
-        self.loupe_last = None;
     }
     #[cfg(windows)]
     fn set_picker(&mut self, active: bool) {
@@ -1417,8 +1593,6 @@ impl ShellPlatform for Desktop {
             .set_capture_keyword(keywords.capture.as_str().into());
         self.settings
             .set_bar_hotkey(settings.hotkeys.bar.to_text().as_str().into());
-        self.settings
-            .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings
@@ -2317,96 +2491,52 @@ impl SelectionProbe for Desktop {
     }
 }
 #[cfg(windows)]
-const LENS: i32 = 41;
-
-/// One 41x41 screen crop centred on the cursor, scaled 3x by the Loupe window.
-#[cfg(windows)]
-fn capture_around(point: Point) -> Option<slint::Image> {
-    unsafe {
-        let screen = GetDC(None);
-        if screen.0.is_null() {
-            return None;
-        }
-        let memory = CreateCompatibleDC(Some(screen));
-        if memory.0.is_null() {
-            let _ = ReleaseDC(None, screen);
-            return None;
-        }
-        let bitmap = CreateCompatibleBitmap(screen, LENS, LENS);
-        if bitmap.0.is_null() {
-            let _ = DeleteDC(memory);
-            let _ = ReleaseDC(None, screen);
-            return None;
-        }
-        let previous = SelectObject(memory, HGDIOBJ(bitmap.0));
-        // Protected or fullscreen-exclusive content comes back black here;
-        // that is the stated v1 limitation, not a failure to chase.
-        let copied = BitBlt(
-            memory,
-            0,
-            0,
-            LENS,
-            LENS,
-            Some(screen),
-            point.x - LENS / 2,
-            point.y - LENS / 2,
-            SRCCOPY,
-        )
-        .is_ok();
-        let mut info = BITMAPINFO {
-            bmiHeader: BITMAPINFOHEADER {
-                biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                biWidth: LENS,
-                biHeight: -LENS,
-                biPlanes: 1,
-                biBitCount: 32,
-                biCompression: BI_RGB.0,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut pixels = vec![0u8; (LENS * LENS * 4) as usize];
-        let lines = if copied {
-            GetDIBits(
-                memory,
-                bitmap,
-                0,
-                LENS as u32,
-                Some(pixels.as_mut_ptr() as *mut _),
-                &mut info,
-                DIB_RGB_COLORS,
-            )
-        } else {
-            0
-        };
-        SelectObject(memory, previous);
-        let _ = DeleteObject(HGDIOBJ(bitmap.0));
-        let _ = DeleteDC(memory);
-        let _ = ReleaseDC(None, screen);
-        if lines == 0 {
-            return None;
-        }
-
-        // GetDIBits returns BGRA rows for a 32-bit RGB DIB.
-        let mut buffer =
-            slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(LENS as u32, LENS as u32);
-        for (target, source) in buffer
-            .make_mut_slice()
-            .iter_mut()
-            .zip(pixels.as_chunks::<4>().0.iter())
-        {
-            *target = slint::Rgba8Pixel {
-                r: source[2],
-                g: source[1],
-                b: source[0],
-                a: 255,
-            };
-        }
-        Some(slint::Image::from_rgba8(buffer))
-    }
+#[repr(C)]
+struct MagAffine {
+    m: [[f32; 3]; 3],
 }
 
-/// The exact screen pixel, in the same coordinates as the cursor and the crop.
+#[cfg(windows)]
+#[link(name = "magnification")]
+extern "system" {
+    fn MagInitialize() -> i32;
+    fn MagSetWindowSource(hwnd: HWND, source: *const RECT) -> i32;
+    fn MagSetWindowTransform(hwnd: HWND, transform: *const MagAffine) -> i32;
+}
+
+#[cfg(windows)]
+fn mag_initialize() -> bool {
+    static INITIALIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INITIALIZED.get_or_init(|| unsafe { MagInitialize() != 0 })
+}
+
+/// Sets bitmap smoothing on the magnifier window (off = nearest
+/// neighbor: sharp but blocky). Resolved at runtime: the SDK import
+/// library carries this one symbol under a mangled C++ name, while
+/// the DLL exports the plain name.
+#[cfg(windows)]
+fn mag_set_smoothing(hwnd: HWND, enabled: bool) {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    static FUNC: std::sync::OnceLock<Option<unsafe extern "system" fn(HWND, i32) -> i32>> =
+        std::sync::OnceLock::new();
+    let func = FUNC.get_or_init(|| unsafe {
+        let lib = LoadLibraryW(windows_sys::core::w!("magnification.dll"));
+        if lib.is_null() {
+            return None;
+        }
+        let proc = GetProcAddress(lib, windows_sys::core::s!("MagSetLensUseBitmapSmoothing"));
+        proc.map(|p| {
+            std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                unsafe extern "system" fn(HWND, i32) -> i32,
+            >(p)
+        })
+    });
+    if let Some(func) = func {
+        let _ = unsafe { func(hwnd, i32::from(enabled)) };
+    }
+}
+/// The exact screen pixel, in the same coordinates as the cursor.
 #[cfg(windows)]
 fn pixel_at(point: Point) -> Option<(u8, u8, u8)> {
     unsafe {

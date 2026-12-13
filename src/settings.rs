@@ -150,6 +150,15 @@ impl Settings {
 impl Settings {
     pub fn from_text(text: &str) -> Self {
         let mut settings = Self::default();
+        // Files written before settings_version existed may carry the
+        // retired AltGr default; only versioned files may keep an
+        // explicit Ctrl+Alt+X choice.
+        let versioned = text.lines().any(|line| {
+            line.split_once('=').is_some_and(|(key, value)| {
+                key.trim() == "settings_version"
+                    && value.trim().parse::<u32>().is_ok_and(|v| v >= 2)
+            })
+        });
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
@@ -159,12 +168,6 @@ impl Settings {
                 "bar_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
                         settings.hotkeys.bar = chord;
-                    }
-                    continue;
-                }
-                "selection_mode_hotkey" => {
-                    if let Some(chord) = Chord::parse(value) {
-                        settings.hotkeys.selection_mode = chord;
                     }
                     continue;
                 }
@@ -188,7 +191,11 @@ impl Settings {
                 }
                 "capture_hotkey" => {
                     if let Some(chord) = Chord::parse(value) {
-                        settings.hotkeys.capture = chord;
+                        // Ctrl+Alt+X retired with the AltGr defaults;
+                        // versioned files keep an explicit choice.
+                        if versioned || chord.to_text() != "Ctrl+Alt+X" {
+                            settings.hotkeys.capture = chord;
+                        }
                     }
                     continue;
                 }
@@ -272,14 +279,13 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
+            "settings_version=2\ncalculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
             keywords.clipboard,
             keywords.timer,
             keywords.capture,
-            self.hotkeys.selection_mode.to_text(),
             self.hotkeys.capture.to_text(),
             self.hotkeys.loupe.to_text(),
             self.sequences.enabled,
@@ -421,7 +427,6 @@ mod tests {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
                 bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
-                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
                 double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -430,10 +435,6 @@ mod tests {
         };
 
         let text = settings.to_text();
-        assert!(
-            text.contains("selection_mode_hotkey=Ctrl+Shift+F5"),
-            "{text}"
-        );
         assert!(text.contains("capture_hotkey=Ctrl+Shift+8"), "{text}");
         assert_eq!(Settings::from_text(&text), settings);
     }
@@ -443,8 +444,7 @@ mod tests {
         let settings = Settings::default();
         let text = settings.to_text();
 
-        assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
-        assert!(text.contains("capture_hotkey=Ctrl+Alt+X"), "{text}");
+        assert!(text.contains("capture_hotkey=Ctrl+Alt+F10"), "{text}");
         assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
         assert_eq!(
             Settings::from_text("emoji=e\n").hotkeys,
@@ -454,13 +454,34 @@ mod tests {
 
     #[test]
     fn an_unparseable_hotkey_line_falls_back_to_its_default() {
-        let settings = Settings::from_text("selection_mode_hotkey=not a chord\ncapture_hotkey=\n");
+        let settings = Settings::from_text("capture_hotkey=not a chord\nloupe_hotkey=\n");
 
         assert_eq!(
             settings.hotkeys,
             Settings::default().hotkeys,
             "an invalid chord never replaces the default"
         );
+    }
+
+    #[test]
+    fn the_retired_altgr_hotkey_defaults_fall_back_to_the_new_ones() {
+        let settings = Settings::from_text("capture_hotkey=Ctrl+Alt+X\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+F10");
+
+        let settings = Settings::from_text("capture_hotkey=Ctrl+Alt+F5\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+F5");
+    }
+
+    #[test]
+    fn an_explicit_ctrl_alt_x_choice_survives_regardless_of_line_order() {
+        let settings = Settings::from_text("settings_version=2\ncapture_hotkey=Ctrl+Alt+X\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+X");
+
+        let settings = Settings::from_text("capture_hotkey=Ctrl+Alt+X\nsettings_version=2\n");
+        assert_eq!(settings.hotkeys.capture.to_text(), "Ctrl+Alt+X");
+
+        let round_tripped = Settings::from_text(&settings.to_text());
+        assert_eq!(round_tripped.hotkeys.capture.to_text(), "Ctrl+Alt+X");
     }
 
     #[test]
@@ -479,8 +500,7 @@ mod tests {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
                 bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
-                selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
-                capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
+                capture: crate::hotkeys::Chord::parse("Ctrl+Alt+F6").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
                 double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
             },

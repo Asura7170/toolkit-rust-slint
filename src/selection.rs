@@ -134,7 +134,7 @@ pub trait SelectionProbe {
         None
     }
 
-    /// One finished mouse drag in Selection mode, if any.
+    /// One finished mouse drag, if any.
     fn take_selection_release(&mut self) -> Option<Point> {
         None
     }
@@ -155,7 +155,7 @@ pub trait SelectionProbe {
     fn cursor(&self) -> Point {
         Point { x: 0, y: 0 }
     }
-    /// True between the mouse-down and the release of a Selection mode drag.
+    /// True between the mouse-down and the release of a mouse drag.
     fn dragging(&self) -> bool {
         false
     }

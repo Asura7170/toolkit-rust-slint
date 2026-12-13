@@ -33,12 +33,8 @@ The last programs opened, **Favorites** used and downloaded files, newest first.
 _Avoid_: History
 
 **Loupe**:
-The small window that magnifies what is under the cursor. It appears while selecting and can also be used on its own with a shortcut.
+The small window that magnifies what is under the cursor, shown with its shortcut or by the color picker.
 _Avoid_: Magnifier, zoom
-
-**Selection mode**:
-The state in which the toolkit waits for the user to drag on screen to select text or delimit a **Capture**.
-_Avoid_: Overlay, capture layer
 
 **Clipboard**:
 The history of the last copied texts and images, which the **Bar** shows as a list.

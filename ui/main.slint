@@ -20,7 +20,6 @@ export struct KeywordSet {
 
 export struct HotkeySet {
     bar: string,
-    selection-mode: string,
     capture: string,
     loupe: string,
     double-press: string,
@@ -407,8 +406,7 @@ export component Settings inherits Window {
     in-out property <string> clipboard-capacity: "20";
     in-out property <string> capture-capacity: "10";
     in-out property <string> bar-hotkey: "Alt+Space";
-    in-out property <string> selection-hotkey: "Ctrl+Alt+Q";
-    in-out property <string> capture-hotkey: "Ctrl+Alt+X";
+    in-out property <string> capture-hotkey: "Ctrl+Alt+F10";
     in-out property <string> loupe-hotkey: "Ctrl+Shift+L";
     in-out property <string> double-press-hotkey: "Ctrl+Alt+C";
     in-out property <bool> linux-available: false;
@@ -755,7 +753,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "Global chords for the Bar, Selection mode, Capture and the Loupe. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active. No shortcut opens the Popup: it appears by itself when a selection ends.";
+                text: "Global chords for the Bar, Capture and the Loupe. Each needs Ctrl, Alt, Shift or Win plus a key. Unsupported chords are ignored and the previous hotkeys stay active. No shortcut opens the Popup: it appears by itself when a selection ends.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -785,40 +783,7 @@ export component Settings inherits Window {
                         edited(text) => {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
-                                selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
-                                loupe: root.loupe-hotkey,
-                                double-press: root.double-press-hotkey,
-                            });
-                        }
-                    }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 8px;
-
-                    Rectangle { preferred-width: 132px; min-width: 0px;
-                                            Text { width: parent.width;
-                        text: "Selection mode";
-                        color: #4a4f59;
-                        font-size: 14px; overflow: elide;
-                        vertical-alignment: center;
-                    }
-                    }
-
-                    Rectangle { min-width: 0px; horizontal-stretch: 1;
-                                            LineEdit { width: parent.width;
-
-                        text <=> root.selection-hotkey;
-                        accessible-label: "Selection mode hotkey";
-                        horizontal-stretch: 1;
-                        edited(text) => {
-                            root.hotkeys-edited({
-                                bar: root.bar-hotkey,
-                                bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                                capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -849,8 +814,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
                                 bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                            capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -881,8 +845,7 @@ export component Settings inherits Window {
                             root.hotkeys-edited({
                                 bar: root.bar-hotkey,
                                 bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                                capture: root.capture-hotkey,
+                                                            capture: root.capture-hotkey,
                                 loupe: root.loupe-hotkey,
                                 double-press: root.double-press-hotkey,
                             });
@@ -1031,7 +994,7 @@ export component Settings inherits Window {
             }
 
             Text {
-                text: "The Loupe magnifies the screen around the cursor at 3x. It never magnifies the toolkit's own windows. Protected or fullscreen-exclusive content can show black.";
+                text: "The Loupe magnifies the screen around the cursor at 1.75x. It never magnifies the toolkit's own windows. Protected or fullscreen-exclusive content can show black.";
                 color: #4a4f59;
                 font-size: 13px;
                 wrap: word-wrap;
@@ -1058,8 +1021,7 @@ export component Settings inherits Window {
                     edited(text) => {
                         root.hotkeys-edited({
                             bar: root.bar-hotkey,
-                            selection-mode: root.selection-hotkey,
-                            capture: root.capture-hotkey,
+                                                        capture: root.capture-hotkey,
                             loupe: root.loupe-hotkey,
                             double-press: root.double-press-hotkey,
                         });
@@ -2173,13 +2135,12 @@ export component Tray inherits SystemTrayIcon {
 
 export component Loupe inherits Window {
     title: "Loupe";
-    width: 125px;
-    height: 125px;
+    width: 426.67px;
+    height: 240px;
     no-frame: true;
     always-on-top: true;
     background: transparent;
 
-    in property <image> frame;
     in property <string> readout;
     in property <bool> readout-visible;
 
@@ -2189,28 +2150,19 @@ export component Loupe inherits Window {
         border-color: #d3d7de;
         clip: true;
 
-        Image {
-            x: 1px;
-            y: 1px;
-            width: 123px;
-            height: 123px;
-            source: root.frame;
-            image-fit: fill;
-        }
-
         if root.readout-visible : Rectangle {
             x: 1px;
-            y: 100px;
-            width: 123px;
-            height: 24px;
+            y: 216px;
+            width: 424.67px;
+            height: 23px;
             background: #15171c;
         }
 
         if root.readout-visible : Text {
             x: 1px;
-            y: 100px;
-            width: 123px;
-            height: 24px;
+            y: 216px;
+            width: 424.67px;
+            height: 23px;
             text: root.readout;
             color: #ffffff;
             font-size: 14px;

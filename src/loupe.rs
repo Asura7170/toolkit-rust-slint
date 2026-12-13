@@ -2,7 +2,7 @@
 //! picker copies, and where the lens sits on screen. The screen capture
 //! and the actual window moving live in `desktop`.
 
-use crate::selection::{Point, UiaRead};
+use crate::selection::Point;
 use crate::WorkArea;
 
 /// Top-left corner that centers a `width`×`height` window on `at`,
@@ -25,11 +25,6 @@ pub fn centered_position(at: Point, width: i32, height: i32, area: WorkArea) -> 
     )
 }
 
-/// True when the UI Automation probe confirmed selectable text at the point.
-pub fn text_confirmed(read: &UiaRead) -> bool {
-    matches!(read, UiaRead::Text(_))
-}
-
 /// The exact pixel color as lowercase `#rrggbb`.
 pub fn hex(pixel: (u8, u8, u8)) -> String {
     let (red, green, blue) = pixel;
@@ -38,8 +33,8 @@ pub fn hex(pixel: (u8, u8, u8)) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{centered_position, hex, text_confirmed};
-    use crate::selection::{Point, UiaRead};
+    use super::{centered_position, hex};
+    use crate::selection::Point;
     use crate::WorkArea;
 
     fn area(x: i32, y: i32, width: u32, height: u32) -> WorkArea {
@@ -146,18 +141,6 @@ mod tests {
             (0, 0),
             "an extreme point clamps to the work area instead of overflowing"
         );
-    }
-
-    #[test]
-    fn only_selectable_text_under_the_cursor_confirms_the_loupe() {
-        assert!(text_confirmed(&UiaRead::Text("text".to_string())));
-        assert!(
-            text_confirmed(&UiaRead::Text(String::new())),
-            "an empty text pattern still means text is selectable"
-        );
-        for read in [UiaRead::NoSelection, UiaRead::Password, UiaRead::Terminal] {
-            assert!(!text_confirmed(&read), "{read:?}");
-        }
     }
 
     #[test]
