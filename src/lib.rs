@@ -1374,14 +1374,16 @@ impl<P: ShellPlatform> Shell<P> {
 
     /// Drains background results and polls Selection mode; call from the event loop timer.
     pub fn poll(&mut self) {
-        // Snapshot the first copy before draining: a second copy drained
-        // in this same poll must never become the text compared against
-        // the live selection, or A then B would look identical.
         let sequence_fired = self.platform.take_sequence_fired();
         let first_copy = self.last_clipboard_text.clone();
         let first_drained = self.drain_clipboard_changes();
         if sequence_fired {
-            self.run_direct_shortcut(first_copy.or(first_drained));
+            // The fresh drained copy wins over the stale snapshot: the
+            // hook swallows the second Ctrl+C, so a copy drained in this
+            // poll is the chord's first copy, never a divergent second
+            // one. The snapshot only covers a chord whose copy drained
+            // in an earlier poll.
+            self.run_direct_shortcut(first_drained.or(first_copy));
         }
         if let Some(pending) = self.pending_ask.take() {
             match pending.receiver.try_recv() {

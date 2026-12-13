@@ -1554,18 +1554,17 @@ fn two_different_copies_trigger_nothing() {
 }
 
 #[test]
-fn two_different_copies_drained_before_the_check_trigger_nothing() {
+fn a_swallowed_second_copy_never_reaches_the_clipboard_to_compare() {
     let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("second fragment".to_string());
     platform.cursor = Point { x: 70, y: 80 };
     platform.target = Some(Target(11));
     platform.still_there = true;
-    // Both copies drain in the poll that also sees the sequence fired:
-    // the second copy must not become the text the live selection is
-    // compared against.
+    // Faithful to the hook: the first Ctrl+C copies A and reaches the
+    // Clipboard; the second Ctrl+C is swallowed by the hook, so B is
+    // never an observable drained copy to compare the live read against.
     platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
-    platform.push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
     platform.sequence_fired = true;
     let mut shell = shell_with_llm_on(
         platform,
@@ -1597,11 +1596,10 @@ fn a_first_copy_drained_in_an_earlier_poll_is_the_one_compared() {
     );
     shell.poll();
 
-    // The second copy drains in the poll that sees the sequence fired.
+    // The live selection is now B; the second Ctrl+C is swallowed by
+    // the hook and never reaches the Clipboard, so only the first copy
+    // drained earlier is comparable.
     shell.platform_mut().uia = UiaRead::Text("second fragment".to_string());
-    shell
-        .platform_mut()
-        .push_clipboard_change(ClipboardPayload::Text("second fragment".to_string()), false);
     shell.platform_mut().sequence_fired = true;
     shell.poll();
 
@@ -1635,6 +1633,42 @@ fn two_identical_copies_drained_in_one_poll_run_the_action() {
     let calls = chat.calls();
     assert_eq!(calls.len(), 1);
     assert!(calls[0].2.contains("Fresh copy"), "{}", calls[0].2);
+}
+
+#[test]
+fn two_equal_copies_before_one_poll_run_the_fresh_copy_over_a_stale_one() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    // A stale copy drains in an earlier poll and becomes the last seen.
+    platform.push_clipboard_change(ClipboardPayload::Text("stale words".to_string()), false);
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+    shell.poll();
+
+    // B+B complete before one poll: the first B reaches the Clipboard
+    // and drains now, the second is swallowed by the hook. The fresh
+    // drained B, not the stale snapshot, is the compared copy.
+    shell.platform_mut().uia = UiaRead::Text("fresh words".to_string());
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("fresh words".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("fresh words"), "{}", calls[0].2);
+    assert!(!calls[0].2.contains("stale words"), "{}", calls[0].2);
 }
 
 #[test]
