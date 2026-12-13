@@ -2863,6 +2863,185 @@ fn escape_by_polling_dismisses_the_automatic_popup() {
 }
 
 #[test]
+fn leaving_fullscreen_seeds_the_preexisting_selection_as_baseline_without_opening() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("hidden words", Point { x: 320, y: 260 }));
+    platform.fullscreen = true;
+    let mut shell = Shell::new(platform);
+
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible, "silent over fullscreen");
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        0,
+        "the selection is never read during fullscreen"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the pre-existing selection does not open on exit"
+    );
+
+    shell.platform_mut().current = Some(auto_selection("after exit", Point { x: 360, y: 280 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a later change opens");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 360, y: 280 }));
+}
+
+#[test]
+fn a_genuinely_empty_selection_clears_the_served_signature() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // The selection collapses completely, outside any exclusion.
+    shell.platform_mut().current = Some(CurrentSelection {
+        text: String::new(),
+        end: None,
+        password: false,
+        own_window: false,
+    });
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible);
+
+    // Re-selecting the same text by keyboard opens again.
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "the same text opens afresh");
+}
+
+#[test]
+fn a_real_change_invalidates_the_served_signature_before_it_settles() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // One poll of a different selection is enough to invalidate.
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 360, y: 280 }));
+    shell.poll();
+
+    shell.platform_mut().current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    for _ in 0..4 {
+        shell.poll();
+        assert!(!shell.platform().popup_visible, "still settling");
+    }
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the first text opens again once stable"
+    );
+}
+
+#[test]
+fn entering_fullscreen_dismisses_the_automatic_popup_and_keeps_it_closed_on_exit() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().fullscreen = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "hidden over fullscreen");
+
+    shell.platform_mut().fullscreen = false;
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible, "still closed after exit");
+
+    shell.platform_mut().current = Some(auto_selection("new words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection opens");
+}
+
+#[test]
+fn a_release_with_the_served_selection_does_not_reopen_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // Dragging a window or title over the retained selection releases
+    // with the served signature: it must not resurrect the Popup.
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "same signature, no reopen");
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "a new selection opens");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
+fn a_double_click_on_the_served_word_still_opens_the_popup() {
+    // Ticket 02 behaviour, kept on purpose: a double-click is an
+    // unequivocal gesture on that word, unlike a release that merely
+    // ends over a retained selection. Same signature still opens.
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the double-click reopens");
+}
+
+#[test]
 fn closing_the_action_result_does_not_resurrect_the_popup_for_the_same_selection() {
     let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
     let mut platform = FakePlatform::new();

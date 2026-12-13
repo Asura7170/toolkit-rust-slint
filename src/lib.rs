@@ -416,8 +416,13 @@ pub struct Shell<P: ShellPlatform> {
     /// keyboard candidate equal to it never re-raises the Popup. This
     /// served signature survives unreadable, own-window, and password
     /// readings (and with them Action results and fullscreen) until
-    /// the selection text or its end actually changes.
+    /// a real non-excluded change replaces it or the selection is
+    /// genuinely emptied from outside.
     auto_shown: Option<(String, Option<Point>)>,
+    /// Set while fullscreen covers the foreground; the first eligible
+    /// reading after exit seeds `auto_shown` as the baseline instead
+    /// of opening, so a pre-existing selection never pops up on exit.
+    auto_baseline_pending: bool,
     /// True while the shown Popup is the automatic, never-focused one:
     /// only then does an outside press dismiss it by polling.
     auto_popup_open: bool,
@@ -602,6 +607,7 @@ impl<P: ShellPlatform> Shell<P> {
             pending: None,
             auto_candidate: None,
             auto_shown: None,
+            auto_baseline_pending: false,
             auto_popup_open: false,
             escape_was_down: false,
             inflight: None,
@@ -1557,7 +1563,12 @@ impl<P: ShellPlatform> Shell<P> {
         if self.foreground_fullscreen() {
             // Both completion events are dropped: leaving fullscreen
             // cannot replay them, and the selection is never read —
-            // the keyboard settle poll below stays silent too.
+            // the keyboard settle poll below stays silent too. An open
+            // automatic Popup hides here; its served signature survives.
+            self.auto_baseline_pending = true;
+            if self.auto_popup_open && self.platform.popup_visible() {
+                self.dismiss_popup();
+            }
             self.drop_auto_completion_events();
             return;
         }
@@ -1569,7 +1580,24 @@ impl<P: ShellPlatform> Shell<P> {
         }
         if let Some(release) = self.platform.take_selection_release() {
             if let Some(current) = self.platform.current_selection() {
-                self.raise_auto_popup(current, release);
+                // A release ending over the served selection (a window
+                // or title dragged across it, a retained selection)
+                // must not resurrect the Popup. A double-click is an
+                // unequivocal gesture and still opens above.
+                let text = current.text.trim().to_string();
+                let served = !Self::selection_excluded(&current, &text)
+                    && self
+                        .auto_shown
+                        .as_ref()
+                        .is_some_and(|(shown_text, shown_end)| {
+                            *shown_text == text && *shown_end == current.end
+                        });
+                if served {
+                    self.auto_baseline_pending = false;
+                    self.clear_auto_candidate();
+                } else {
+                    self.raise_auto_popup(current, release);
+                }
             }
             return;
         }
@@ -1608,6 +1636,7 @@ impl<P: ShellPlatform> Shell<P> {
             seen: AUTO_SETTLE_POLLS,
         });
         self.auto_shown = Some((text, current.end));
+        self.auto_baseline_pending = false;
         self.auto_popup_open = true;
         // Baseline: reading Escape here also consumes any press that
         // landed before the Popup appeared, so it cannot dismiss it.
@@ -1625,9 +1654,38 @@ impl<P: ShellPlatform> Shell<P> {
             return;
         };
         let text = current.text.trim().to_string();
-        if Self::selection_excluded(&current, &text) {
+        if current.password || current.own_window {
+            // Excluded readings preserve the served signature.
             self.clear_auto_candidate();
             return;
+        }
+        if text.is_empty() {
+            self.clear_auto_candidate();
+            if current.text.is_empty() {
+                // A genuinely empty external selection: the served
+                // selection is gone, so re-selecting it later can open.
+                self.auto_shown = None;
+                self.auto_baseline_pending = false;
+            }
+            return;
+        }
+        if self.auto_baseline_pending {
+            // First eligible reading after fullscreen seeds the
+            // baseline instead of opening.
+            self.auto_shown = Some((text, current.end));
+            self.auto_candidate = None;
+            self.auto_baseline_pending = false;
+            return;
+        }
+        // A real, non-excluded change invalidates the served signature
+        // immediately, before any settle: drifting away for one poll
+        // and back makes the returned selection new again.
+        if self
+            .auto_shown
+            .as_ref()
+            .is_some_and(|(shown_text, shown_end)| *shown_text != text || *shown_end != current.end)
+        {
+            self.auto_shown = None;
         }
         let shown = self
             .auto_shown
@@ -1667,10 +1725,10 @@ impl<P: ShellPlatform> Shell<P> {
     }
 
     /// Drops settle progress only. The served signature (auto_shown)
-    /// deliberately survives: an own-window, password, empty, or
-    /// unreadable reading is usually just focus passing through a
-    /// result window or fullscreen, after which the same selection
-    /// must not be raised again as if it were new.
+    /// deliberately survives unreadable, own-window, and password
+    /// readings: focus passing through a result window or fullscreen
+    /// must not raise the same selection again as if it were new. A
+    /// real change or a genuine external empty clears it in the poll.
     fn clear_auto_candidate(&mut self) {
         self.auto_candidate = None;
     }
