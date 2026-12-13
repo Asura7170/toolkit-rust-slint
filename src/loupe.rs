@@ -9,11 +9,19 @@ use crate::WorkArea;
 /// clamped fully inside `area` (the work area of the monitor holding
 /// `at`). The point leaves the exact center only when clamped at an edge.
 pub fn centered_position(at: Point, width: i32, height: i32, area: WorkArea) -> (i32, i32) {
-    let right = (area.x + area.width as i32 - width).max(area.x);
-    let bottom = (area.y + area.height as i32 - height).max(area.y);
+    // i64 throughout: extreme points and sizes clamp instead of overflowing.
+    let clamp = |value: i64, low: i32, high: i64| {
+        value
+            .clamp(i64::from(low), high)
+            .clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+    };
+    let right =
+        (i64::from(area.x) + i64::from(area.width) - i64::from(width)).max(i64::from(area.x));
+    let bottom =
+        (i64::from(area.y) + i64::from(area.height) - i64::from(height)).max(i64::from(area.y));
     (
-        (at.x - width / 2).clamp(area.x, right),
-        (at.y - height / 2).clamp(area.y, bottom),
+        clamp(i64::from(at.x) - i64::from(width) / 2, area.x, right),
+        clamp(i64::from(at.y) - i64::from(height) / 2, area.y, bottom),
     )
 }
 
@@ -119,6 +127,24 @@ mod tests {
             centered_position(Point { x: -10, y: 500 }, 120, 120, left_monitor),
             (-120, 440),
             "clamped to the second monitor's right edge"
+        );
+    }
+
+    #[test]
+    fn centered_position_does_not_overflow_at_i32_min() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            centered_position(
+                Point {
+                    x: i32::MIN,
+                    y: i32::MIN
+                },
+                120,
+                120,
+                primary
+            ),
+            (0, 0),
+            "an extreme point clamps to the work area instead of overflowing"
         );
     }
 

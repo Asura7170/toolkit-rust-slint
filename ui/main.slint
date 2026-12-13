@@ -893,7 +893,7 @@ export component Settings inherits Window {
             }
 
             CheckBox {
-                text: "Show the Popup automatically when a selection ends";
+                text: "Show the Popup automatically and enable the Direct shortcut when a selection ends";
                 checked <=> root.auto-popup-enabled;
                 toggled => {
                     root.auto-popup-edited(root.auto-popup-enabled);

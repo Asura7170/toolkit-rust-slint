@@ -94,6 +94,19 @@ pub fn event_for_shortcut(id: &str) -> Option<ShellEvent> {
         _ => None,
     }
 }
+/// The event one counted press of the dedicated chord produces. A
+/// double press cannot run the Direct shortcut here: there is no
+/// Clipboard feed to take the copied text from, so it notices instead
+/// of dying silently. A first press produces nothing yet.
+pub fn event_for_press(outcome: PressOutcome) -> Option<ShellEvent> {
+    match outcome {
+        PressOutcome::DoubleFired => Some(ShellEvent::Notice(unavailable_notice(
+            "the Direct shortcut",
+        ))),
+        PressOutcome::FirstPending => None,
+    }
+}
+
 pub fn event_for_portal_id(id: u32) -> Option<ShellEvent> {
     match id {
         BAR_PORTAL_ID => Some(ShellEvent::Hotkey),
@@ -341,10 +354,7 @@ async fn run_portal_shortcuts(
                     return Ok(());
                 }
                 let event = if activated.shortcut_id() == DOUBLE_PRESS_SHORTCUT_ID {
-                    match counter.on_press(now_ms()) {
-                        PressOutcome::DoubleFired => Some(ShellEvent::DoubleChordHotkey),
-                        PressOutcome::FirstPending => None,
-                    }
+                    event_for_press(counter.on_press(now_ms()))
                 } else {
                     event_for_shortcut(activated.shortcut_id())
                 };
@@ -487,9 +497,9 @@ pub fn spawn_tray_watcher_check(events: std::sync::mpsc::Sender<ShellEvent>) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        capture_from_png, event_for_portal_id, event_for_shortcut, file_path_of_uri, is_ctrl_c,
-        portal_trigger, registration_notice, shortcut_plan, tray_watcher_notice,
-        unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
+        capture_from_png, event_for_portal_id, event_for_press, event_for_shortcut,
+        file_path_of_uri, is_ctrl_c, portal_trigger, registration_notice, shortcut_plan,
+        tray_watcher_notice, unavailable_notice, PressCounter, PressOutcome, BAR_PORTAL_ID,
     };
     use crate::hotkeys::{Chord, Hotkeys};
     use crate::settings::Sequences;
@@ -575,6 +585,18 @@ mod tests {
         assert!(registration_notice("no portal").contains("no portal"));
         assert!(tray_watcher_notice().contains("StatusNotifierWatcher"));
         assert!(tray_watcher_notice().contains("AppIndicator"));
+    }
+
+    #[test]
+    fn a_double_press_notices_the_unavailable_direct_shortcut() {
+        assert!(event_for_press(PressOutcome::FirstPending).is_none());
+        match event_for_press(PressOutcome::DoubleFired) {
+            Some(crate::ShellEvent::Notice(text)) => {
+                assert!(text.contains("Direct shortcut"), "{text}");
+                assert!(text.contains("unavailable"), "{text}");
+            }
+            _ => panic!("expected the unavailable notice"),
+        }
     }
 
     #[test]

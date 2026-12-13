@@ -66,7 +66,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
@@ -141,8 +142,6 @@ pub struct Desktop {
     #[cfg(windows)]
     clipboard_listener: crate::win_clipboard::ClipboardListener,
     loupe_last: Option<Point>,
-    #[cfg(windows)]
-    loupe_pinned: bool,
     #[cfg(target_os = "linux")]
     portal_events: std::sync::mpsc::Receiver<crate::ShellEvent>,
     #[cfg(target_os = "linux")]
@@ -181,7 +180,7 @@ impl Desktop {
         let (portal_sender, portal_events) = std::sync::mpsc::channel();
         #[cfg(target_os = "linux")]
         crate::linux_portal::spawn_tray_watcher_check(portal_sender.clone());
-        Ok(Self {
+        let desktop = Self {
             bar,
             popup,
             action_editor,
@@ -208,8 +207,6 @@ impl Desktop {
             #[cfg(windows)]
             clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
             loupe_last: None,
-            #[cfg(windows)]
-            loupe_pinned: false,
             #[cfg(target_os = "linux")]
             portal_events,
             #[cfg(target_os = "linux")]
@@ -222,7 +219,75 @@ impl Desktop {
             portal_hotkeys: Hotkeys::default(),
             #[cfg(target_os = "linux")]
             portal_sequences: Sequences::default(),
-        })
+        };
+        #[cfg(windows)]
+        desktop.prime_popup_noactivate();
+        Ok(desktop)
+    }
+
+    /// Creates the Popup's native window with WS_EX_NOACTIVATE already
+    /// on it, so even the first automatic show cannot take keyboard
+    /// focus from the app being read. Hiding rewrites the exstyle in
+    /// winit, so the bit is reapplied after the prime hide too.
+    #[cfg(windows)]
+    fn prime_popup_noactivate(&self) {
+        if !self.popup.window().has_winit_window() {
+            let _ = self.popup.show();
+        }
+        self.set_popup_noactivate(true);
+        if self.popup.window().is_visible() {
+            let _ = self.popup.hide();
+        }
+        self.set_popup_noactivate(true);
+    }
+
+    /// Sets or clears WS_EX_NOACTIVATE on the Popup's native window.
+    #[cfg(windows)]
+    fn set_popup_noactivate(&self, noactivate: bool) {
+        self.popup.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = if noactivate {
+                style | WS_EX_NOACTIVATE as isize
+            } else {
+                style & !(WS_EX_NOACTIVATE as isize)
+            };
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
+    }
+
+    /// Puts WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED on
+    /// the Loupe's native window: never focused, and transparent to
+    /// hit-testing so the cursor and clicks reach the app underneath.
+    #[cfg(windows)]
+    fn style_loupe(&self) {
+        self.loupe.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = style
+                | WS_EX_NOACTIVATE as isize
+                | WS_EX_TRANSPARENT as isize
+                | WS_EX_LAYERED as isize;
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
     }
 
     /// The next shell event delivered by a portal thread, if any.
@@ -940,6 +1005,12 @@ impl ShellPlatform for Desktop {
         self.popup
             .set_actions(ModelRc::new(VecModel::from(entries)));
         self.popup.set_new_action(new_action);
+        // Before the show, not after: the automatic Popup must never
+        // take the keyboard focus from the app being read, and a show
+        // that activated first would already have stolen it. The
+        // legacy activated path clears the bit again before its show.
+        #[cfg(windows)]
+        self.set_popup_noactivate(!activate);
         if let Err(error) = self.popup.show() {
             eprintln!("could not show the Popup: {error}");
             return;
@@ -949,29 +1020,10 @@ impl ShellPlatform for Desktop {
         self.popup
             .window()
             .set_position(PhysicalPosition::new(x, y));
-        // The automatic Popup must never take the keyboard focus from the
-        // app being read (WS_EX_NOACTIVATE, like the Loupe); the legacy
-        // paths still focus it and clear the style again on their show.
+        // Reapplied after the show as well, in case the native window
+        // was only created by this show.
         #[cfg(windows)]
-        self.popup.window().with_winit_window(|window| unsafe {
-            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-            let Ok(handle) = window.window_handle() else {
-                return;
-            };
-            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                return;
-            };
-            let hwnd = handle.hwnd.get() as HWND;
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let styled = if activate {
-                style & !(WS_EX_NOACTIVATE as isize)
-            } else {
-                style | WS_EX_NOACTIVATE as isize
-            };
-            if styled != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
-            }
-        });
+        self.set_popup_noactivate(!activate);
         if activate {
             self.popup
                 .window()
@@ -983,6 +1035,11 @@ impl ShellPlatform for Desktop {
         if let Err(error) = self.popup.hide() {
             eprintln!("could not hide the Popup: {error}");
         }
+        // winit rewrites the exstyle on hide; leave WS_EX_NOACTIVATE on
+        // so the next automatic show starts non-activating. An
+        // activated legacy show clears it before showing again.
+        #[cfg(windows)]
+        self.set_popup_noactivate(true);
     }
 
     fn popup_visible(&self) -> bool {
@@ -1038,30 +1095,17 @@ impl ShellPlatform for Desktop {
             }
         }
         if !self.loupe.window().is_visible() {
+            // Before the show: winit rewrites the exstyle on hide, so
+            // the click-through bits from a previous appearance may be
+            // gone by now.
+            self.style_loupe();
             if let Err(error) = self.loupe.show() {
                 eprintln!("could not show the Loupe: {error}");
             }
         }
-        if !self.loupe_pinned {
-            // The Loupe must never take the keyboard focus from the app being
-            // read or sampled; winit later re-shows would activate otherwise.
-            self.loupe_pinned = self
-                .loupe
-                .window()
-                .with_winit_window(|window| unsafe {
-                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let Ok(handle) = window.window_handle() else {
-                        return;
-                    };
-                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                        return;
-                    };
-                    let hwnd = handle.hwnd.get() as HWND;
-                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
-                })
-                .is_some();
-        }
+        // Every show: the Loupe sits under the cursor, so it must never
+        // take focus, hit-test, or block clicks meant for the app below.
+        self.style_loupe();
         true
     }
 
@@ -2408,21 +2452,23 @@ fn anchored_position(at: Point, width: u32, height: u32) -> (i32, i32) {
 }
 
 fn anchored_position_in(at: Point, width: u32, height: u32, area: WorkArea) -> (i32, i32) {
-    let width = width as i32;
-    let height = height as i32;
-    let right = area.x + area.width as i32;
-    let bottom = area.y + area.height as i32;
-    let mut x = at.x + 16;
+    // i64 throughout: extreme anchors clamp instead of overflowing.
+    let width = i64::from(width);
+    let height = i64::from(height);
+    let right = i64::from(area.x) + i64::from(area.width);
+    let bottom = i64::from(area.y) + i64::from(area.height);
+    let mut x = i64::from(at.x) + 16;
     if x + width > right {
-        x = at.x - width - 16;
+        x = i64::from(at.x) - width - 16;
     }
-    let mut y = at.y + 16;
+    let mut y = i64::from(at.y) + 16;
     if y + height > bottom {
-        y = at.y - height - 16;
+        y = i64::from(at.y) - height - 16;
     }
+    let clamp = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     (
-        x.min(right - width).max(area.x),
-        y.min(bottom - height).max(area.y),
+        clamp(x.min(right - width).max(i64::from(area.x))),
+        clamp(y.min(bottom - height).max(i64::from(area.y))),
     )
 }
 
@@ -2526,6 +2572,24 @@ mod anchored_position_tests {
             anchored_position_in(Point { x: -100, y: 200 }, 200, 100, left_monitor),
             (-316, 216),
             "flipped inside the monitor at negative coordinates"
+        );
+    }
+
+    #[test]
+    fn anchored_does_not_overflow_at_the_coordinate_extremes() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(
+                Point {
+                    x: i32::MAX,
+                    y: i32::MIN
+                },
+                200,
+                100,
+                primary
+            ),
+            (1720, 0),
+            "extreme coordinates clamp inside the work area"
         );
     }
 
