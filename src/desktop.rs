@@ -66,7 +66,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 #[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, IsWindow,
-    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_NOACTIVATE,
+    SetForegroundWindow, SetWindowLongPtrW, WindowFromPoint, GWL_EXSTYLE, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
 };
 
 use crate::actions::{Action, ActionIcon, EditorStep};
@@ -84,8 +85,10 @@ use crate::programs::{self, Program};
 use crate::routing::Row as RoutedRow;
 use crate::routing::{IconSource, LaunchTarget};
 #[cfg(windows)]
+use crate::selection::CurrentSelection;
+#[cfg(windows)]
 use crate::selection::Target;
-use crate::selection::{ClipboardPayload, Point, SelectionProbe, Surface, UiaRead};
+use crate::selection::{ClipboardPayload, Point, ScreenRect, SelectionProbe, Surface, UiaRead};
 use crate::settings::{Keywords, Sequences, Settings as SettingsData};
 #[cfg(windows)]
 use crate::win_double_chord::SequenceHook;
@@ -101,7 +104,6 @@ use crate::{
 struct HotkeyIds {
     bar: u32,
     selection_mode: Option<u32>,
-    selected_text: Option<u32>,
     capture: Option<u32>,
     loupe: Option<u32>,
 }
@@ -135,15 +137,11 @@ pub struct Desktop {
     #[cfg(windows)]
     sequence_hook: Option<SequenceHook>,
     #[cfg(windows)]
-    fallback_hotkey: Option<(GlobalHotKeyManager, HotKey)>,
-    #[cfg(windows)]
     previous_foreground: Option<HWND>,
     icons: HashMap<IconSource, slint::Image>,
     #[cfg(windows)]
     clipboard_listener: crate::win_clipboard::ClipboardListener,
     loupe_last: Option<Point>,
-    #[cfg(windows)]
-    loupe_pinned: bool,
     #[cfg(target_os = "linux")]
     portal_events: std::sync::mpsc::Receiver<crate::ShellEvent>,
     #[cfg(target_os = "linux")]
@@ -182,7 +180,7 @@ impl Desktop {
         let (portal_sender, portal_events) = std::sync::mpsc::channel();
         #[cfg(target_os = "linux")]
         crate::linux_portal::spawn_tray_watcher_check(portal_sender.clone());
-        Ok(Self {
+        let desktop = Self {
             bar,
             popup,
             action_editor,
@@ -204,15 +202,11 @@ impl Desktop {
             #[cfg(windows)]
             sequence_hook: None,
             #[cfg(windows)]
-            fallback_hotkey: None,
-            #[cfg(windows)]
             previous_foreground: None,
             icons: HashMap::new(),
             #[cfg(windows)]
             clipboard_listener: crate::win_clipboard::ClipboardListener::start(),
             loupe_last: None,
-            #[cfg(windows)]
-            loupe_pinned: false,
             #[cfg(target_os = "linux")]
             portal_events,
             #[cfg(target_os = "linux")]
@@ -225,7 +219,75 @@ impl Desktop {
             portal_hotkeys: Hotkeys::default(),
             #[cfg(target_os = "linux")]
             portal_sequences: Sequences::default(),
-        })
+        };
+        #[cfg(windows)]
+        desktop.prime_popup_noactivate();
+        Ok(desktop)
+    }
+
+    /// Creates the Popup's native window with WS_EX_NOACTIVATE already
+    /// on it, so even the first automatic show cannot take keyboard
+    /// focus from the app being read. Hiding rewrites the exstyle in
+    /// winit, so the bit is reapplied after the prime hide too.
+    #[cfg(windows)]
+    fn prime_popup_noactivate(&self) {
+        if !self.popup.window().has_winit_window() {
+            let _ = self.popup.show();
+        }
+        self.set_popup_noactivate(true);
+        if self.popup.window().is_visible() {
+            let _ = self.popup.hide();
+        }
+        self.set_popup_noactivate(true);
+    }
+
+    /// Sets or clears WS_EX_NOACTIVATE on the Popup's native window.
+    #[cfg(windows)]
+    fn set_popup_noactivate(&self, noactivate: bool) {
+        self.popup.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = if noactivate {
+                style | WS_EX_NOACTIVATE as isize
+            } else {
+                style & !(WS_EX_NOACTIVATE as isize)
+            };
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
+    }
+
+    /// Puts WS_EX_NOACTIVATE | WS_EX_TRANSPARENT | WS_EX_LAYERED on
+    /// the Loupe's native window: never focused, and transparent to
+    /// hit-testing so the cursor and clicks reach the app underneath.
+    #[cfg(windows)]
+    fn style_loupe(&self) {
+        self.loupe.window().with_winit_window(|window| unsafe {
+            use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            let Ok(handle) = window.window_handle() else {
+                return;
+            };
+            let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+                return;
+            };
+            let hwnd = handle.hwnd.get() as HWND;
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let styled = style
+                | WS_EX_NOACTIVATE as isize
+                | WS_EX_TRANSPARENT as isize
+                | WS_EX_LAYERED as isize;
+            if styled != style {
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, styled);
+            }
+        });
     }
 
     /// The next shell event delivered by a portal thread, if any.
@@ -369,9 +431,21 @@ impl Desktop {
 
         let weak = shell.clone();
         self.settings
-            .on_sequences_edited(move |enabled, window_ms| {
-                dispatch(&weak, ShellEvent::SequencesChanged { enabled, window_ms });
+            .on_sequences_edited(move |enabled, window_ms, action| {
+                dispatch(
+                    &weak,
+                    ShellEvent::SequencesChanged {
+                        enabled,
+                        window_ms,
+                        action: action.to_string(),
+                    },
+                );
             });
+
+        let weak = shell.clone();
+        self.settings.on_auto_popup_edited(move |enabled| {
+            dispatch(&weak, ShellEvent::AutoPopupChanged(enabled));
+        });
 
         let weak = shell.clone();
         self.settings.on_autostart_edited(move |enabled| {
@@ -385,7 +459,6 @@ impl Desktop {
                 ShellEvent::HotkeysChanged {
                     bar: hotkeys.bar.to_string(),
                     selection_mode: hotkeys.selection_mode.to_string(),
-                    selected_text: hotkeys.selected_text.to_string(),
                     capture: hotkeys.capture.to_string(),
                     loupe: hotkeys.loupe.to_string(),
                     double_press: hotkeys.double_press.to_string(),
@@ -684,7 +757,6 @@ impl ShellPlatform for Desktop {
         let mut ids = HotkeyIds {
             bar: bar.id(),
             selection_mode: None,
-            selected_text: None,
             capture: None,
             loupe: None,
         };
@@ -696,11 +768,6 @@ impl ShellPlatform for Desktop {
                 "Selection mode",
                 &hotkeys.selection_mode,
                 &mut ids.selection_mode,
-            ),
-            (
-                "Selected text",
-                &hotkeys.selected_text,
-                &mut ids.selected_text,
             ),
             ("Capture", &hotkeys.capture, &mut ids.capture),
             ("Loupe", &hotkeys.loupe, &mut ids.loupe),
@@ -789,14 +856,8 @@ impl ShellPlatform for Desktop {
         // Honest unavailable state: ashpd's Clipboard portal needs an
         // InputCapture/RemoteDesktop session, so no standalone Linux
         // Clipboard feed exists here. The Bar shows the notice from
-        // ticket 12 instead of an empty list. The copy-first Popup read
-        // below is a one-off read, not monitoring.
+        // ticket 12 instead of an empty list.
         false
-    }
-
-    #[cfg(target_os = "linux")]
-    fn no_selected_text_notice(&self) -> Option<String> {
-        Some(crate::linux_portal::copy_first_notice())
     }
 
     #[cfg(target_os = "linux")]
@@ -880,20 +941,11 @@ impl ShellPlatform for Desktop {
     }
     #[cfg(windows)]
     fn shell_event_for_hotkey(&self, id: u32) -> Option<ShellEvent> {
-        if self
-            .fallback_hotkey
-            .as_ref()
-            .is_some_and(|(_, hotkey)| hotkey.id() == id)
-        {
-            return Some(ShellEvent::DoubleChordHotkey);
-        }
         let ids = self.hotkey_ids.as_ref()?;
         if id == ids.bar {
             Some(ShellEvent::Hotkey)
         } else if Some(id) == ids.selection_mode {
             Some(ShellEvent::SelectionModeHotkey)
-        } else if Some(id) == ids.selected_text {
-            Some(ShellEvent::SelectedTextHotkey)
         } else if Some(id) == ids.capture {
             Some(ShellEvent::CaptureHotkey)
         } else if Some(id) == ids.loupe {
@@ -906,10 +958,6 @@ impl ShellPlatform for Desktop {
     #[cfg(windows)]
     fn set_sequences(&mut self, sequences: &Sequences) -> Result<(), String> {
         self.sequence_hook = None;
-        if let Some((manager, hotkey)) = self.fallback_hotkey.take() {
-            let _ = manager.unregister_all(&[hotkey]);
-        }
-
         if sequences.enabled {
             let binding = double_chord::binding_for(&sequences.chord, sequences.window_ms)
                 .ok_or_else(|| {
@@ -919,18 +967,6 @@ impl ShellPlatform for Desktop {
                     )
                 })?;
             self.sequence_hook = Some(SequenceHook::install(binding)?);
-        } else {
-            let manager =
-                GlobalHotKeyManager::new().map_err(|error| format!("hotkey manager: {error}"))?;
-            let hotkey = chord_hotkey(&sequences.chord)
-                .ok_or_else(|| format!("{} is not a supported key", sequences.chord.to_text()))?;
-            manager.register(hotkey).map_err(|error| {
-                format!(
-                    "{} single-chord fallback: {error}",
-                    sequences.chord.to_text()
-                )
-            })?;
-            self.fallback_hotkey = Some((manager, hotkey));
         }
         Ok(())
     }
@@ -947,7 +983,12 @@ impl ShellPlatform for Desktop {
         self.selection.set_mode(active);
     }
 
-    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point) {
+    #[cfg(windows)]
+    fn set_auto_popup_watch(&mut self, active: bool) {
+        self.selection.set_watch(active);
+    }
+
+    fn show_popup(&mut self, entries: &[PopupItem], new_action: bool, at: Point, activate: bool) {
         let entries: Vec<PopupEntry> = entries
             .iter()
             .map(|entry| {
@@ -964,34 +1005,64 @@ impl ShellPlatform for Desktop {
         self.popup
             .set_actions(ModelRc::new(VecModel::from(entries)));
         self.popup.set_new_action(new_action);
+        // Before the show, not after: the automatic Popup must never
+        // take the keyboard focus from the app being read, and a show
+        // that activated first would already have stolen it. The
+        // legacy activated path clears the bit again before its show.
+        #[cfg(windows)]
+        self.set_popup_noactivate(!activate);
         if let Err(error) = self.popup.show() {
             eprintln!("could not show the Popup: {error}");
             return;
         }
         let size = self.popup.window().size();
-        let area = primary_work_area();
-        let x = (at.x + 16)
-            .min(area.x + area.width as i32 - size.width as i32)
-            .max(area.x);
-        let y = (at.y + 16)
-            .min(area.y + area.height as i32 - size.height as i32)
-            .max(area.y);
+        let (x, y) = anchored_position(at, size.width, size.height);
         self.popup
             .window()
             .set_position(PhysicalPosition::new(x, y));
-        self.popup
-            .window()
-            .with_winit_window(|window| window.focus_window());
+        // Reapplied after the show as well, in case the native window
+        // was only created by this show.
+        #[cfg(windows)]
+        self.set_popup_noactivate(!activate);
+        if activate {
+            self.popup
+                .window()
+                .with_winit_window(|window| window.focus_window());
+        }
     }
 
     fn hide_popup(&mut self) {
         if let Err(error) = self.popup.hide() {
             eprintln!("could not hide the Popup: {error}");
         }
+        // winit rewrites the exstyle on hide; leave WS_EX_NOACTIVATE on
+        // so the next automatic show starts non-activating. An
+        // activated legacy show clears it before showing again.
+        #[cfg(windows)]
+        self.set_popup_noactivate(true);
     }
 
     fn popup_visible(&self) -> bool {
         self.popup.window().is_visible()
+    }
+
+    fn popup_bounds(&self) -> Option<ScreenRect> {
+        if !self.popup_visible() {
+            return None;
+        }
+        let size = self.popup.window().size();
+        let mut bounds = None;
+        self.popup.window().with_winit_window(|window| {
+            if let Ok(position) = window.inner_position() {
+                bounds = Some(ScreenRect {
+                    x: position.x,
+                    y: position.y,
+                    width: size.width,
+                    height: size.height,
+                });
+            }
+        });
+        bounds
     }
 
     #[cfg(windows)]
@@ -1002,10 +1073,11 @@ impl ShellPlatform for Desktop {
             self.hide_loupe();
             return false;
         }
-        // Move the window beside the cursor before capturing, so its previous
+        // Move the window onto the cursor before capturing, so its previous
         // position can never fall inside the new crop.
         let size = self.loupe.window().size();
-        let (x, y) = loupe_position(at, size);
+        let (x, y) =
+            loupe::centered_position(at, size.width as i32, size.height as i32, work_area_at(at));
         self.loupe
             .window()
             .set_position(PhysicalPosition::new(x, y));
@@ -1023,30 +1095,17 @@ impl ShellPlatform for Desktop {
             }
         }
         if !self.loupe.window().is_visible() {
+            // Before the show: winit rewrites the exstyle on hide, so
+            // the click-through bits from a previous appearance may be
+            // gone by now.
+            self.style_loupe();
             if let Err(error) = self.loupe.show() {
                 eprintln!("could not show the Loupe: {error}");
             }
         }
-        if !self.loupe_pinned {
-            // The Loupe must never take the keyboard focus from the app being
-            // read or sampled; winit later re-shows would activate otherwise.
-            self.loupe_pinned = self
-                .loupe
-                .window()
-                .with_winit_window(|window| unsafe {
-                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
-                    let Ok(handle) = window.window_handle() else {
-                        return;
-                    };
-                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                        return;
-                    };
-                    let hwnd = handle.hwnd.get() as HWND;
-                    let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE as isize);
-                })
-                .is_some();
-        }
+        // Every show: the Loupe sits under the cursor, so it must never
+        // take focus, hit-test, or block clicks meant for the app below.
+        self.style_loupe();
         true
     }
 
@@ -1098,6 +1157,15 @@ impl ShellPlatform for Desktop {
         self.result
             .window()
             .with_winit_window(|window| window.focus_window());
+    }
+
+    fn show_result_at(&mut self, text: &str, can_replace: bool, at: Point) {
+        self.show_result(text, can_replace);
+        let size = self.result.window().size();
+        let (x, y) = anchored_position(at, size.width, size.height);
+        self.result
+            .window()
+            .set_position(PhysicalPosition::new(x, y));
     }
 
     fn set_result_status(&mut self, text: &str) {
@@ -1352,8 +1420,6 @@ impl ShellPlatform for Desktop {
         self.settings
             .set_selection_hotkey(settings.hotkeys.selection_mode.to_text().as_str().into());
         self.settings
-            .set_selected_text_hotkey(settings.hotkeys.selected_text.to_text().as_str().into());
-        self.settings
             .set_capture_hotkey(settings.hotkeys.capture.to_text().as_str().into());
         self.settings
             .set_loupe_hotkey(settings.hotkeys.loupe.to_text().as_str().into());
@@ -1374,6 +1440,10 @@ impl ShellPlatform for Desktop {
             .set_sequence_enabled(settings.sequences.enabled);
         self.settings
             .set_sequence_window(f32::from(settings.sequences.window_ms));
+        self.settings
+            .set_sequence_action_name(settings.sequences.direct_action.as_str().into());
+        self.settings
+            .set_auto_popup_enabled(settings.auto_popup_enabled);
         self.settings
             .set_ocr_active(settings.ocr_model.label().into());
         self.settings.set_ocr_status("".into());
@@ -1454,6 +1524,21 @@ impl ShellPlatform for Desktop {
             .collect();
         self.settings
             .set_actions(ModelRc::new(VecModel::from(rows)));
+        self.settings
+            .set_sequence_actions(ModelRc::new(VecModel::from(
+                actions
+                    .iter()
+                    .map(|action| action.name.as_str().into())
+                    .collect::<Vec<slint::SharedString>>(),
+            )));
+        let target = self.settings.get_sequence_action_name().to_string();
+        // -1 when the configured Action no longer exists: Settings shows
+        // no selection instead of pointing at an Action the chord would
+        // not run.
+        let index = crate::actions::direct_action_index(actions, &target)
+            .map(|index| index as i32)
+            .unwrap_or(-1);
+        self.settings.set_sequence_action_index(index);
     }
 
     fn show_action_editor(&mut self, step: EditorStep, icon: Option<&ActionIcon>) {
@@ -1617,6 +1702,11 @@ impl ShellPlatform for Desktop {
         }
     }
 
+    #[cfg(windows)]
+    fn foreground_fullscreen(&self) -> bool {
+        foreground_window_is_fullscreen()
+    }
+
     fn clear_query(&mut self) {
         self.bar.set_query_text("".into());
     }
@@ -1631,6 +1721,41 @@ impl ShellPlatform for Desktop {
 fn foreground_window() -> Option<HWND> {
     let window = unsafe { GetForegroundWindow() };
     (!window.is_null()).then_some(window)
+}
+
+/// True when the foreground window covers its whole monitor, compared
+/// against `rcMonitor` (not `rcWork`, so the taskbar strip counts). The
+/// monitor is the window's own. No per-app knowledge: the geometry is
+/// the whole rule.
+#[cfg(windows)]
+fn foreground_window_is_fullscreen() -> bool {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect};
+    unsafe {
+        let window = GetForegroundWindow();
+        if window.0.is_null() {
+            return false;
+        }
+        let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+        if monitor.0.is_null() {
+            return false;
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return false;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(window, &mut rect).is_err() {
+            return false;
+        }
+        rect == info.rcMonitor
+    }
 }
 
 /// One Unicode key-down and key-up per UTF-16 code unit; a non-BMP glyph
@@ -2105,6 +2230,10 @@ impl SelectionProbe for Desktop {
         self.selection.uia_selection(point)
     }
 
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        self.selection.current_selection()
+    }
+
     fn classic_selection(&self, point: Point) -> Option<String> {
         self.selection.classic_selection(point)
     }
@@ -2115,14 +2244,6 @@ impl SelectionProbe for Desktop {
 
     fn clipboard_payload(&self) -> ClipboardPayload {
         self.selection.clipboard_payload()
-    }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        self.selection.simulate_copy()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        self.selection.restore_clipboard(prior);
     }
 
     fn selection_target(&self, point: Point) -> Option<Target> {
@@ -2139,6 +2260,14 @@ impl SelectionProbe for Desktop {
 
     fn take_selection_release(&mut self) -> Option<Point> {
         self.selection.take_selection_release()
+    }
+
+    fn take_double_click(&mut self) -> Option<Point> {
+        self.selection.take_double_click()
+    }
+
+    fn take_mouse_press(&mut self) -> Option<Point> {
+        self.selection.take_mouse_press()
     }
 
     fn escape_pressed(&self) -> bool {
@@ -2186,19 +2315,6 @@ impl SelectionProbe for Desktop {
         }
         ClipboardPayload::Empty
     }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        // Copy-first reading: the user already copied, so this "copy" is
-        // a plain Clipboard read. Nothing is simulated or written, and
-        // restore_clipboard below stays a no-op. Empty or non-text
-        // content reads as None and the shell shows the copy-first notice.
-        let Ok(mut clipboard) = arboard::Clipboard::new() else {
-            return None;
-        };
-        clipboard.get_text().ok()
-    }
-
-    fn restore_clipboard(&mut self, _prior: &ClipboardPayload) {}
 }
 #[cfg(windows)]
 const LENS: i32 = 41;
@@ -2327,24 +2443,164 @@ fn toolkit_window_at(point: Point) -> bool {
     process == std::process::id()
 }
 
-/// Places the Loupe beside the cursor, flipping when it would leave the
-/// primary work area so the crop under the cursor is never covered.
-// shortcut: placement uses the primary work area; off-primary monitors may
-// clip until monitor-aware placement is added.
+/// The Popup's on-screen clamp: a window anchored at the point, pushed
+/// 16 px right and down, flipped to the other side of the anchor near
+/// the work area edges, then kept inside that work area. The result
+/// window shares it so an Action's result opens where the Popup was.
+fn anchored_position(at: Point, width: u32, height: u32) -> (i32, i32) {
+    anchored_position_in(at, width, height, work_area_at(at))
+}
+
+fn anchored_position_in(at: Point, width: u32, height: u32, area: WorkArea) -> (i32, i32) {
+    // i64 throughout: extreme anchors clamp instead of overflowing.
+    let width = i64::from(width);
+    let height = i64::from(height);
+    let right = i64::from(area.x) + i64::from(area.width);
+    let bottom = i64::from(area.y) + i64::from(area.height);
+    let mut x = i64::from(at.x) + 16;
+    if x + width > right {
+        x = i64::from(at.x) - width - 16;
+    }
+    let mut y = i64::from(at.y) + 16;
+    if y + height > bottom {
+        y = i64::from(at.y) - height - 16;
+    }
+    let clamp = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    (
+        clamp(x.min(right - width).max(i64::from(area.x))),
+        clamp(y.min(bottom - height).max(i64::from(area.y))),
+    )
+}
+
+/// The work area of the monitor holding the point, so the Loupe clamps
+/// against the display under the cursor instead of always the primary one.
 #[cfg(windows)]
-fn loupe_position(at: Point, size: slint::PhysicalSize) -> (i32, i32) {
-    let area = primary_work_area();
-    let right = area.x + area.width as i32;
-    let bottom = area.y + area.height as i32;
-    let mut x = at.x + 24;
-    if x + size.width as i32 > right {
-        x = at.x - 24 - size.width as i32;
+fn work_area_at(point: Point) -> WorkArea {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let monitor = MonitorFromPoint(
+            POINT {
+                x: point.x,
+                y: point.y,
+            },
+            MONITOR_DEFAULTTONEAREST,
+        );
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return WorkArea {
+                x: info.rcWork.left,
+                y: info.rcWork.top,
+                width: (info.rcWork.right - info.rcWork.left) as u32,
+                height: (info.rcWork.bottom - info.rcWork.top) as u32,
+            };
+        }
     }
-    let mut y = at.y + 24;
-    if y + size.height as i32 > bottom {
-        y = at.y - 24 - size.height as i32;
+    primary_work_area()
+}
+
+#[cfg(not(windows))]
+fn work_area_at(_point: Point) -> WorkArea {
+    primary_work_area()
+}
+
+#[cfg(test)]
+mod anchored_position_tests {
+    use super::anchored_position_in;
+    use crate::selection::Point;
+    use crate::WorkArea;
+
+    fn area(x: i32, y: i32, width: u32, height: u32) -> WorkArea {
+        WorkArea {
+            x,
+            y,
+            width,
+            height,
+        }
     }
-    (x.max(area.x), y.max(area.y))
+
+    #[test]
+    fn anchored_inside_the_work_area_sits_down_right_of_the_anchor() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 500, y: 400 }, 200, 100, primary),
+            (516, 416)
+        );
+    }
+
+    #[test]
+    fn anchored_flips_to_the_other_side_of_the_anchor_at_the_right_and_bottom_edges() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 1850, y: 400 }, 200, 100, primary),
+            (1634, 416),
+            "right edge flips left of the anchor"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 500, y: 1030 }, 200, 100, primary),
+            (516, 914),
+            "bottom edge flips above the anchor"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 1850, y: 1030 }, 200, 100, primary),
+            (1634, 914),
+            "bottom-right corner flips both axes"
+        );
+    }
+
+    #[test]
+    fn anchored_stays_inside_the_non_primary_monitor_holding_the_anchor() {
+        let right_monitor = area(1920, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 3000, y: 200 }, 200, 100, right_monitor),
+            (3016, 216),
+            "interior of the second monitor, not clamped to the primary"
+        );
+        assert_eq!(
+            anchored_position_in(Point { x: 3700, y: 1000 }, 200, 100, right_monitor),
+            (3484, 884),
+            "flipped inside the second monitor at its bottom-right corner"
+        );
+
+        let left_monitor = area(-1920, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: -100, y: 200 }, 200, 100, left_monitor),
+            (-316, 216),
+            "flipped inside the monitor at negative coordinates"
+        );
+    }
+
+    #[test]
+    fn anchored_does_not_overflow_at_the_coordinate_extremes() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(
+                Point {
+                    x: i32::MAX,
+                    y: i32::MIN
+                },
+                200,
+                100,
+                primary
+            ),
+            (1720, 0),
+            "extreme coordinates clamp inside the work area"
+        );
+    }
+
+    #[test]
+    fn anchored_clamps_a_window_larger_than_the_work_area_to_its_origin() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(Point { x: 100, y: 100 }, 3000, 2000, primary),
+            (0, 0)
+        );
+    }
 }
 
 #[cfg(all(test, windows))]

@@ -13,8 +13,12 @@ The row of buttons that appears when the user finishes selecting text or delimit
 _Avoid_: Context menu, toolbar, mini bar
 
 **Action**:
-A **Popup** button with an icon and an instruction for the LLM, such as summarize or translate.
+A **Popup** button that runs on the selected text: speaking it aloud, or applying an LLM instruction such as summarize or translate.
 _Avoid_: Template, command, preset
+
+**Direct shortcut**:
+The configured chord that runs an **Action** on the current selection immediately, without the **Popup**.
+_Avoid_: Popup opener, trigger
 
 **Capture**:
 The image of a screen area that the user delimits.

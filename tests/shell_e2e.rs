@@ -1,5 +1,6 @@
+use std::cell::Cell;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use toolkit::capture::Capture;
@@ -9,7 +10,9 @@ use toolkit::llm::{ChatClient, CredentialStore, LlmConfig, LlmError};
 use toolkit::ocr::{Models, OcrEngine, OcrError, OcrModel};
 use toolkit::programs::Program;
 use toolkit::routing::{LaunchTarget, Row, RowAction, RowKind};
-use toolkit::selection::{ClipboardPayload, Point, SelectionProbe, Surface, Target, UiaRead};
+use toolkit::selection::{
+    ClipboardPayload, CurrentSelection, Point, ScreenRect, SelectionProbe, Surface, Target, UiaRead,
+};
 use toolkit::settings::{Keywords, Settings};
 use toolkit::speech::{ProviderKind, Speaker, SpeechBackend, SpeechEngine, SpeechSettings, Voice};
 use toolkit::{
@@ -47,6 +50,8 @@ struct FakePlatform {
     popup_actions: Vec<String>,
     popup_enabled: Vec<bool>,
     popup_point: Option<Point>,
+    popup_hide_calls: usize,
+    popup_activate_calls: Vec<bool>,
     capture_started: bool,
     capture_available: bool,
     copied_images: Vec<Capture>,
@@ -69,17 +74,17 @@ struct FakePlatform {
     result_visible: bool,
     result_text: Option<String>,
     result_can_replace: bool,
+    result_anchor: Option<Point>,
     result_status: String,
     release: Option<Point>,
+    double_click: Option<Point>,
     escape: bool,
+    escape_tap: Cell<bool>,
     cursor: Point,
     uia: UiaRead,
     classic: Option<String>,
     surface: Surface,
     clipboard: ClipboardPayload,
-    simulated_text: Option<String>,
-    simulate_calls: usize,
-    restored: Vec<ClipboardPayload>,
     still_there: bool,
     target: Option<Target>,
     inserted_into: Vec<(Target, String)>,
@@ -88,15 +93,20 @@ struct FakePlatform {
     downloads: Vec<DownloadCandidate>,
     opened: Vec<LaunchTarget>,
     foreground: Option<PathBuf>,
+    fullscreen: bool,
     favorites: Vec<Favorite>,
     clipboard_changes: std::collections::VecDeque<toolkit::lists::ClipboardObservation>,
     clipboard_seq: u32,
     loopback_clipboard: bool,
     monitoring: bool,
-    no_text_notice: Option<String>,
     autostart_calls: Vec<bool>,
     autostart_error: Option<String>,
     autostart: Option<bool>,
+    current: Option<CurrentSelection>,
+    current_calls: Cell<usize>,
+    auto_watch: Vec<bool>,
+    press: Option<Point>,
+    popup_bounds: Option<ScreenRect>,
 }
 
 impl FakePlatform {
@@ -136,6 +146,8 @@ impl FakePlatform {
             popup_actions: Vec::new(),
             popup_enabled: Vec::new(),
             popup_point: None,
+            popup_hide_calls: 0,
+            popup_activate_calls: Vec::new(),
             capture_started: false,
             capture_available: true,
             copied_images: Vec::new(),
@@ -158,17 +170,17 @@ impl FakePlatform {
             result_visible: false,
             result_text: None,
             result_can_replace: false,
+            result_anchor: None,
             result_status: String::new(),
             release: None,
+            double_click: None,
             escape: false,
+            escape_tap: Cell::new(false),
             cursor: Point { x: 0, y: 0 },
             uia: UiaRead::NoSelection,
             classic: None,
             surface: Surface::Other,
             clipboard: ClipboardPayload::Text("prior clipboard".to_string()),
-            simulated_text: None,
-            simulate_calls: 0,
-            restored: Vec::new(),
             still_there: false,
             target: None,
             inserted_into: Vec::new(),
@@ -177,15 +189,20 @@ impl FakePlatform {
             downloads: Vec::new(),
             opened: Vec::new(),
             foreground: None,
+            fullscreen: false,
             favorites: Vec::new(),
             clipboard_changes: std::collections::VecDeque::new(),
             clipboard_seq: 0,
             loopback_clipboard: false,
             monitoring: true,
-            no_text_notice: None,
             autostart_calls: Vec::new(),
             autostart_error: None,
             autostart: None,
+            current: None,
+            current_calls: Cell::new(0),
+            auto_watch: Vec::new(),
+            press: None,
+            popup_bounds: None,
         }
     }
 
@@ -201,6 +218,12 @@ impl FakePlatform {
             .last()
             .map(|(_, status)| status.as_str())
             .unwrap_or("")
+    }
+
+    /// Records one Escape tap, as a press shorter than a poll would:
+    /// read-once, separate from the held-key level.
+    fn tap_escape(&self) {
+        self.escape_tap.set(true);
     }
 
     /// Queues an external Clipboard change as the listener would deliver it.
@@ -245,6 +268,10 @@ impl ShellPlatform for FakePlatform {
         std::mem::take(&mut self.sequence_fired)
     }
 
+    fn set_auto_popup_watch(&mut self, active: bool) {
+        self.auto_watch.push(active);
+    }
+
     fn set_selection_mode(&mut self, active: bool) {
         self.selection_mode = active;
         if !active {
@@ -252,8 +279,15 @@ impl ShellPlatform for FakePlatform {
         }
     }
 
-    fn show_popup(&mut self, entries: &[toolkit::PopupItem], _new_action: bool, at: Point) {
+    fn show_popup(
+        &mut self,
+        entries: &[toolkit::PopupItem],
+        _new_action: bool,
+        at: Point,
+        activate: bool,
+    ) {
         self.popup_visible = true;
+        self.popup_activate_calls.push(activate);
         self.popup_actions = entries.iter().map(|entry| entry.name.clone()).collect();
         self.popup_enabled = entries.iter().map(|entry| entry.enabled).collect();
         self.popup_point = Some(at);
@@ -291,10 +325,15 @@ impl ShellPlatform for FakePlatform {
 
     fn hide_popup(&mut self) {
         self.popup_visible = false;
+        self.popup_hide_calls += 1;
     }
 
     fn popup_visible(&self) -> bool {
         self.popup_visible
+    }
+
+    fn popup_bounds(&self) -> Option<ScreenRect> {
+        self.popup_bounds
     }
 
     fn show_loupe(&mut self, at: Point, readout: bool) -> bool {
@@ -330,6 +369,12 @@ impl ShellPlatform for FakePlatform {
         self.result_visible = true;
         self.result_text = Some(text.to_string());
         self.result_can_replace = can_replace;
+        self.result_anchor = None;
+    }
+
+    fn show_result_at(&mut self, text: &str, can_replace: bool, at: Point) {
+        self.show_result(text, can_replace);
+        self.result_anchor = Some(at);
     }
 
     fn set_result_status(&mut self, text: &str) {
@@ -377,10 +422,6 @@ impl ShellPlatform for FakePlatform {
 
     fn clipboard_monitoring(&self) -> bool {
         self.monitoring
-    }
-
-    fn no_selected_text_notice(&self) -> Option<String> {
-        self.no_text_notice.clone()
     }
 
     fn set_autostart(&mut self, enabled: bool) -> Result<(), String> {
@@ -499,6 +540,10 @@ impl ShellPlatform for FakePlatform {
         self.foreground.clone()
     }
 
+    fn foreground_fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
     fn clear_query(&mut self) {}
 
     fn quit(&mut self) {
@@ -513,6 +558,11 @@ impl SelectionProbe for FakePlatform {
         self.uia.clone()
     }
 
+    fn current_selection(&self) -> Option<CurrentSelection> {
+        self.current_calls.set(self.current_calls.get() + 1);
+        self.current.clone()
+    }
+
     fn classic_selection(&self, _point: Point) -> Option<String> {
         self.classic.clone()
     }
@@ -523,23 +573,6 @@ impl SelectionProbe for FakePlatform {
 
     fn clipboard_payload(&self) -> ClipboardPayload {
         self.clipboard.clone()
-    }
-
-    fn simulate_copy(&mut self) -> Option<String> {
-        self.simulate_calls += 1;
-        if self.loopback_clipboard {
-            if let Some(text) = &self.simulated_text {
-                self.push_clipboard_change(ClipboardPayload::Text(text.clone()), false);
-            }
-        }
-        self.simulated_text.clone()
-    }
-
-    fn restore_clipboard(&mut self, prior: &ClipboardPayload) {
-        self.restored.push(prior.clone());
-        if self.loopback_clipboard {
-            self.push_clipboard_change(prior.clone(), false);
-        }
     }
 
     fn selection_target(&self, _point: Point) -> Option<Target> {
@@ -562,8 +595,18 @@ impl SelectionProbe for FakePlatform {
         self.release.take()
     }
 
+    fn take_double_click(&mut self) -> Option<Point> {
+        self.double_click.take()
+    }
+
+    fn take_mouse_press(&mut self) -> Option<Point> {
+        self.press.take()
+    }
+
     fn escape_pressed(&self) -> bool {
-        self.escape
+        // Like GetAsyncKeyState: the tap bit is read-once, while the
+        // held-key level keeps reporting until the key is released.
+        self.escape || self.escape_tap.take()
     }
 
     fn cursor(&self) -> Point {
@@ -580,6 +623,7 @@ enum FakeAnswer {
     Reply(&'static str),
     Rejected,
     Unreachable,
+    Panics,
 }
 
 struct FakeChat {
@@ -611,7 +655,56 @@ impl ChatClient for FakeChat {
             FakeAnswer::Reply(text) => Ok(text.to_string()),
             FakeAnswer::Rejected => Err(LlmError::RejectedKey),
             FakeAnswer::Unreachable => Err(LlmError::Unreachable),
+            FakeAnswer::Panics => panic!("the endpoint thread died"),
         }
+    }
+}
+
+/// A chat client whose replies wait for the gate to open, so a test
+/// can hold an LLM answer in flight across another chord.
+struct SlowChat {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    calls: Mutex<Vec<String>>,
+    returned: Mutex<usize>,
+}
+
+impl SlowChat {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new((Mutex::new(false), Condvar::new())),
+            calls: Mutex::new(Vec::new()),
+            returned: Mutex::new(0),
+        })
+    }
+
+    fn open(&self) {
+        let (lock, ready) = &*self.gate;
+        *lock.lock().expect("slow chat gate") = true;
+        ready.notify_all();
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().expect("slow chat calls").clone()
+    }
+
+    fn returned(&self) -> usize {
+        *self.returned.lock().expect("slow chat returned")
+    }
+}
+
+impl ChatClient for SlowChat {
+    fn chat(&self, _config: &LlmConfig, _api_key: &str, prompt: &str) -> Result<String, LlmError> {
+        self.calls
+            .lock()
+            .expect("slow chat calls")
+            .push(prompt.to_string());
+        let (lock, ready) = &*self.gate;
+        let mut open = lock.lock().expect("slow chat gate");
+        while !*open {
+            open = ready.wait(open).expect("slow chat gate");
+        }
+        *self.returned.lock().expect("slow chat returned") += 1;
+        Ok("Hola".to_string())
     }
 }
 
@@ -1228,12 +1321,18 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
     let chat = FakeChat::new(FakeAnswer::Unreachable);
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Original.".to_string());
+    platform.cursor = Point { x: 180, y: 110 };
     platform.target = Some(Target(4));
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 180, y: 110 }),
+        "the waiting window opens anchored at the Popup"
+    );
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
     });
@@ -1244,44 +1343,771 @@ fn an_endpoint_failure_opens_the_result_without_replace() {
         !shell.platform().result_can_replace,
         "an error message is never offered as a replacement"
     );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 180, y: 110 }),
+        "the explained failure replaces the waiting window in place"
+    );
 }
 
 #[test]
-fn the_double_chord_opens_the_popup_on_the_fresh_copy() {
+fn the_action_result_opens_anchored_where_the_automatic_popup_was() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection(
+        "A long selected paragraph.",
+        Point { x: 320, y: 260 },
+    ));
+    platform.release = Some(Point { x: 300, y: 240 });
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 320, y: 260 }));
+
+    shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint...")
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        shell.platform().popup_point,
+        "the waiting window opens where the Popup was"
+    );
+
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short summary.")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the answer does not jump across the screen"
+    );
+    assert!(
+        shell.platform().result_can_replace,
+        "Replace stays offered at the anchored result"
+    );
+
+    shell.handle(ShellEvent::ResultCopy);
+    assert_eq!(
+        shell.platform().copied.last().map(String::as_str),
+        Some("Short summary.")
+    );
+}
+
+#[test]
+fn the_direct_shortcut_result_opens_anchored_at_the_selection_end() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
+    shell.platform_mut().current = Some(auto_selection("Fresh copy", Point { x: 320, y: 260 }));
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the waiting window opens at the end of the selection, not the cursor"
+    );
+    shell.platform_mut().current = None;
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 320, y: 260 }),
+        "the answer stays at the selection end"
+    );
+}
+
+#[test]
+fn the_direct_shortcut_result_opens_anchored_at_the_cursor_without_a_selection_end() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 70, y: 80 }),
+        "the waiting window opens at the cursor when no rectangle is exposed"
+    );
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 70, y: 80 }),
+        "the answer stays at the cursor"
+    );
+}
+
+#[test]
+fn an_unconfigured_llm_explains_itself_in_the_anchored_result_window() {
+    let chat = FakeChat::new(FakeAnswer::Reply("never sent"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A long selected paragraph.".to_string());
+    platform.cursor = Point { x: 150, y: 90 };
+    let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(1));
+
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("explained notice");
+    assert!(text.contains("API key"), "{text}");
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 150, y: 90 }),
+        "the notice opens where the Popup was"
+    );
+    assert!(
+        !shell.platform().result_can_replace,
+        "a setup notice is never offered as a replacement"
+    );
+    assert!(chat.calls().is_empty(), "no endpoint call without setup");
+}
+
+#[test]
+fn a_request_that_never_answers_replaces_the_waiting_window_instead_of_hanging() {
+    let chat = FakeChat::new(FakeAnswer::Panics);
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Original.".to_string());
+    platform.cursor = Point { x: 210, y: 120 };
+    platform.target = Some(Target(4));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint...")
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 210, y: 120 })
+    );
+
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() != Some("Waiting for the endpoint...")
+    });
+
+    let text = shell.platform().result_text.clone().expect("error");
+    assert!(text.contains("did not answer"), "{text}");
+    assert!(
+        !shell.platform().result_can_replace,
+        "a lost request is never offered as a replacement"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 210, y: 120 }),
+        "the explained failure replaces the waiting window in place"
+    );
+}
+
+#[test]
+fn unavailable_voice_explains_itself_in_the_anchored_result_window() {
+    let speaker = Arc::new(FakeSpeaker {
+        spoken: Arc::new(Mutex::new(Vec::new())),
+        failure: Some("Speech is unavailable: no voices are installed.".to_string()),
+        voices: Vec::new(),
+    });
+    let recorded = Arc::clone(&speaker.spoken);
+    let mut platform = selected_text_platform();
+    platform.cursor = Point { x: 90, y: 60 };
+    let mut shell = shell_with_speaker_on(platform, speaker);
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(0));
+
+    assert!(
+        !shell.platform().result_visible,
+        "Listen itself opens no window"
+    );
+    poll_until(&mut shell, |platform| platform.result_visible);
+
+    assert_eq!(recorded.lock().expect("spoken").as_slice(), ["Read me."]);
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("explained notice");
+    assert!(text.contains("Speech is unavailable"), "{text}");
+    assert_eq!(
+        shell.platform().result_anchor,
+        Some(Point { x: 90, y: 60 }),
+        "the notice opens where the Popup was"
+    );
+}
+
+#[test]
+fn a_stale_voice_failure_does_not_overwrite_a_newer_direct_result() {
+    let speaker = GatedSpeaker::failing("Speech is unavailable: no voices are installed.");
+    let spoken = Arc::clone(&speaker.spoken);
+    let returned = Arc::clone(&speaker.returned);
+    let gate = Arc::clone(&speaker);
+    let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(0));
+    let started = Instant::now();
+    while spoken.lock().expect("spoken").is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "Listen never started"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // A Direct shortcut completes a newer result while the voice
+    // failure is still in flight.
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Read me.".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Selected text.")
+    });
+
+    // The stale failure lands: the newer result stays.
+    gate.open();
+    let started = Instant::now();
+    while *returned.lock().expect("returned") < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the voice failure never returned"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Selected text."),
+        "the stale voice error does not overwrite the Direct result"
+    );
+}
+
+fn direct_chord_shell(live: &str, copied: &str, chat: Arc<FakeChat>) -> Shell<FakePlatform> {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text(live.to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text(copied.to_string()), false);
+    platform.sequence_fired = true;
+    shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default())
+}
+
+#[test]
+fn two_identical_copies_run_the_configured_action_without_a_popup() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("Translate the following text"),
+        "{}",
+        calls[0].2
+    );
+    assert!(calls[0].2.contains("Fresh copy"), "{}", calls[0].2);
+    assert!(
+        shell.platform().result_can_replace,
+        "the copied text keeps its target, so Replace stays available"
+    );
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn two_different_copies_trigger_nothing() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("second fragment", "first fragment", chat.clone());
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn a_swallowed_second_copy_never_reaches_the_clipboard_to_compare() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("second fragment".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    // Faithful to the hook: the first Ctrl+C copies A and reaches the
+    // Clipboard; the second Ctrl+C is swallowed by the hook, so B is
+    // never an observable drained copy to compare the live read against.
+    platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None, "A then B never fires");
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn a_first_copy_drained_in_an_earlier_poll_is_the_one_compared() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("first fragment".to_string()), false);
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+    shell.poll();
+
+    // The live selection is now B; the second Ctrl+C is swallowed by
+    // the hook and never reaches the Clipboard, so only the first copy
+    // drained earlier is comparable.
+    shell.platform_mut().uia = UiaRead::Text("second fragment".to_string());
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None, "A then B never fires");
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn two_identical_copies_drained_in_one_poll_run_the_action() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Text("Fresh copy".to_string());
     platform.cursor = Point { x: 70, y: 80 };
     platform.target = Some(Target(11));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::DoubleChordHotkey);
-
-    assert!(shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().popup_actions,
-        ["Listen", "Summarize", "Translate"]
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
     );
-    assert_eq!(shell.platform().popup_point, Some(Point { x: 70, y: 80 }));
-    assert!(!shell.selection_mode());
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "UI Automation saw the text the first Ctrl+C copied"
+
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("Fresh copy"), "{}", calls[0].2);
+}
+
+#[test]
+fn two_equal_copies_before_one_poll_run_the_fresh_copy_over_a_stale_one() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    // A stale copy drains in an earlier poll and becomes the last seen.
+    platform.push_clipboard_change(ClipboardPayload::Text("stale words".to_string()), false);
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+    shell.poll();
+
+    // B+B complete before one poll: the first B reaches the Clipboard
+    // and drains now, the second is swallowed by the hook. The fresh
+    // drained B, not the stale snapshot, is the compared copy.
+    shell.platform_mut().uia = UiaRead::Text("fresh words".to_string());
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("fresh words".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("fresh words"), "{}", calls[0].2);
+    assert!(!calls[0].2.contains("stale words"), "{}", calls[0].2);
+}
+
+#[test]
+fn the_direct_shortcut_does_not_run_when_no_live_selection_reads() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    // No live selection reads back: neither the focused query nor UIA
+    // nor classic exposes one, even though the app copied twice. Timing
+    // alone never verifies the empty second Ctrl+C was the chord.
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "no Popup on the Direct shortcut"
+    );
+    assert_eq!(shell.platform().result_text, None);
+    assert!(
+        chat.calls().is_empty(),
+        "no identity-verifying read means no Action run"
     );
 }
 
 #[test]
-fn a_fired_sequence_is_picked_up_by_the_poll_and_opens_the_popup() {
+fn a_focused_selection_equal_to_the_copy_runs_it_even_when_the_point_read_differs() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
     let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Fresh copy".to_string());
-    platform.cursor = Point { x: 30, y: 40 };
-    let mut shell = Shell::new(platform);
+    // The focused selection is the copy the chord copied; the point
+    // read under the cursor exposes a different text and must not win.
+    platform.current = Some(auto_selection("focused words", Point { x: 320, y: 260 }));
+    platform.uia = UiaRead::Text("point words".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("focused words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
 
-    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].2.contains("focused words"), "{}", calls[0].2);
+    assert!(!calls[0].2.contains("point words"), "{}", calls[0].2);
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_over_a_password_or_own_window_selection() {
+    for current in [
+        CurrentSelection {
+            text: "copied words".to_string(),
+            end: Some(Point { x: 320, y: 260 }),
+            password: true,
+            own_window: false,
+        },
+        CurrentSelection {
+            text: "copied words".to_string(),
+            end: Some(Point { x: 320, y: 260 }),
+            password: false,
+            own_window: true,
+        },
+    ] {
+        let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+        let mut platform = FakePlatform::new();
+        platform.current = Some(current);
+        platform.cursor = Point { x: 70, y: 80 };
+        platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+        platform.sequence_fired = true;
+        let mut shell = shell_with_llm_on(
+            platform,
+            chat.clone(),
+            Some("sk-test"),
+            FakeCredentials::default(),
+        );
+
+        shell.poll();
+
+        assert_eq!(shell.platform().result_text, None);
+        assert!(chat.calls().is_empty(), "no Action runs");
+    }
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_when_the_focused_selection_differs() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("other words", Point { x: 320, y: 260 }));
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
     shell.poll();
 
-    assert!(shell.platform().popup_visible);
-    assert!(!shell.platform().sequence_fired, "the firing is consumed");
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs");
+}
+
+#[test]
+fn the_copied_payload_fallback_never_runs_on_a_sensitive_copy() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut platform = FakePlatform::new();
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.push_clipboard_change(ClipboardPayload::Text("copied words".to_string()), true);
+    platform.sequence_fired = true;
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    shell.poll();
+
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "the drain filter still drops it");
+}
+
+#[test]
+fn the_master_toggle_gates_the_direct_shortcut() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(
+        chat.calls().is_empty(),
+        "no Action runs while the toggle is off"
+    );
+}
+
+#[test]
+fn the_direct_shortcut_stays_silent_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.platform_mut().fullscreen = true;
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+    assert_eq!(shell.platform().result_text, None);
+    assert!(chat.calls().is_empty(), "no Action runs over fullscreen");
+}
+
+#[test]
+fn the_direct_shortcut_runs_the_configured_action() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short version"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Summarize".to_string(),
+    });
+    assert_eq!(shell.settings().sequences.direct_action, "Summarize");
+
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short version")
+    });
+
+    let calls = chat.calls();
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].2.contains("Summarize the following text"),
+        "{}",
+        calls[0].2
+    );
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn an_unknown_direct_action_notices_instead_of_running_another_action() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+
+    shell.poll();
+
+    let text = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("the missing Action is explained");
+    assert!(text.contains("Renamed away"), "{text}");
+    assert!(text.contains("no longer exists"), "{text}");
+    assert!(chat.calls().is_empty(), "no other Action runs in silence");
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn a_missing_direct_action_supersedes_an_in_flight_answer_before_it_notices() {
+    let chat = SlowChat::new();
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Fresh copy".to_string());
+    platform.cursor = Point { x: 70, y: 80 };
+    platform.target = Some(Target(11));
+    platform.still_there = true;
+    platform.push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    platform.sequence_fired = true;
+    let mut shell = Shell::with_llm(
+        platform,
+        configured_settings(),
+        None,
+        LlmServices {
+            client: chat.clone(),
+            credentials: Box::new(FakeCredentials::default()),
+            api_key: Some("sk-test".to_string()),
+        },
+    );
+    shell.poll();
+    let started = Instant::now();
+    while chat.calls().is_empty() {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the LLM call never started"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    // The configured Action is renamed away while its answer is in
+    // flight, then the chord fires again.
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    let notice = shell
+        .platform()
+        .result_text
+        .clone()
+        .expect("the missing Action is explained");
+    assert!(notice.contains("Renamed away"), "{notice}");
+
+    // The stale answer arrives: it must not overwrite the notice.
+    chat.open();
+    let started = Instant::now();
+    while chat.returned() < 1 {
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stale reply never returned"
+        );
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    for _ in 0..20 {
+        shell.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some(notice.as_str()),
+        "the notice survives the stale reply"
+    );
+    assert_eq!(chat.calls().len(), 1, "no other Action ran");
+
+    // A chord with a valid Action completes normally afterwards.
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Translate".to_string(),
+    });
+    shell
+        .platform_mut()
+        .push_clipboard_change(ClipboardPayload::Text("Fresh copy".to_string()), false);
+    shell.platform_mut().sequence_fired = true;
+    shell.poll();
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Hola")
+    });
+    assert_eq!(chat.calls().len(), 2);
+}
+
+#[test]
+fn an_unknown_direct_action_stays_silent_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Hola"));
+    let mut shell = direct_chord_shell("Fresh copy", "Fresh copy", chat.clone());
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Renamed away".to_string(),
+    });
+    shell.platform_mut().fullscreen = true;
+
+    shell.poll();
+
+    assert_eq!(
+        shell.platform().result_text,
+        None,
+        "no notice over fullscreen"
+    );
+    assert!(chat.calls().is_empty(), "no Action runs");
 }
 
 #[test]
@@ -1295,12 +2121,89 @@ fn starting_installs_the_default_popup_sequence() {
 }
 
 #[test]
+fn the_master_toggle_gates_the_installed_sequence_without_changing_the_preference() {
+    let mut shell = Shell::new(FakePlatform::new());
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master on at startup installs the raw preference"
+    );
+
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master off uninstalls the hook so no second Ctrl+C is lost"
+    );
+    assert!(
+        shell.settings().sequences.enabled,
+        "the raw sequence preference persists unchanged"
+    );
+    assert!(!shell.settings().auto_popup_enabled);
+
+    shell.handle(ShellEvent::SequencesChanged {
+        enabled: true,
+        window_ms: 300,
+        action: "Translate".to_string(),
+    });
+    assert!(
+        shell.settings().sequences.enabled,
+        "the raw preference is still enabled"
+    );
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "a sequence change while the master is off stays uninstalled"
+    );
+
+    shell.handle(ShellEvent::AutoPopupChanged(true));
+    assert!(
+        shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "master back on reinstalls the raw preference"
+    );
+
+    let settings = Settings {
+        auto_popup_enabled: false,
+        ..Settings::default()
+    };
+    let shell = Shell::with_settings(FakePlatform::new(), settings, None);
+    assert!(
+        !shell
+            .platform()
+            .sequences
+            .as_ref()
+            .expect("sequences")
+            .enabled,
+        "startup with the master off never installs the hook"
+    );
+    assert!(shell.settings().sequences.enabled);
+}
+
+#[test]
 fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
     let mut shell = Shell::new(FakePlatform::new());
 
     shell.handle(ShellEvent::SequencesChanged {
         enabled: false,
         window_ms: 150,
+        action: "Translate".to_string(),
     });
     let sequences = shell.platform().sequences.clone().expect("sequences");
     assert!(!sequences.enabled);
@@ -1311,6 +2214,7 @@ fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
     shell.handle(ShellEvent::SequencesChanged {
         enabled: true,
         window_ms: 900,
+        action: String::new(),
     });
     assert!(
         shell
@@ -1330,6 +2234,11 @@ fn changing_the_sequence_applies_immediately_and_clamps_the_window() {
         500,
         "900 is clamped to the maximum"
     );
+    assert_eq!(
+        shell.settings().sequences.direct_action,
+        "Translate",
+        "an empty Action name keeps the previous target"
+    );
 }
 
 #[test]
@@ -1340,6 +2249,7 @@ fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
     shell.handle(ShellEvent::SequencesChanged {
         enabled: false,
         window_ms: 220,
+        action: "Summarize".to_string(),
     });
 
     assert_eq!(
@@ -1355,7 +2265,7 @@ fn a_sequence_that_cannot_be_installed_keeps_the_previous_one() {
 }
 
 #[test]
-fn starting_registers_the_bar_and_both_popup_hotkeys() {
+fn starting_registers_the_bar_and_selection_mode_hotkeys() {
     let shell = Shell::new(FakePlatform::new());
 
     let hotkeys = shell
@@ -1364,7 +2274,6 @@ fn starting_registers_the_bar_and_both_popup_hotkeys() {
         .as_ref()
         .expect("registered hotkeys");
     assert_eq!(hotkeys.selection_mode.to_text(), "Ctrl+Alt+Q");
-    assert_eq!(hotkeys.selected_text.to_text(), "Ctrl+Alt+W");
 }
 
 #[test]
@@ -1415,12 +2324,1000 @@ fn the_popup_appears_only_after_the_mouse_release_with_the_shipped_actions() {
         ["Listen", "Summarize", "Translate"]
     );
     assert_eq!(shell.platform().popup_point, Some(Point { x: 300, y: 240 }));
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "UI Automation needed no copy"
-    );
     assert!(!shell.selection_mode(), "one drag ends Selection mode");
+}
+
+#[test]
+fn automatic_popup_opens_on_mouse_release_at_the_selection_end_without_a_copy() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    platform.target = Some(Target(7));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+
+    shell.poll();
+
+    assert!(shell.platform().popup_visible, "the Popup opens on release");
+    assert_eq!(
+        shell.platform().popup_actions,
+        ["Listen", "Summarize", "Translate"]
+    );
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 320, y: 260 }),
+        "anchored at the bottom-right of the selection end"
+    );
+    assert_eq!(shell.platform().current_calls.get(), 1);
+}
+
+#[test]
+fn automatic_popup_never_appears_mid_drag() {
+    let mut platform = FakePlatform::new();
+    platform.dragging = true;
+    platform.current = Some(CurrentSelection {
+        text: "still dragging".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "never while the button is held"
+    );
+    assert_eq!(shell.platform().current_calls.get(), 0, "no read mid-drag");
+}
+
+#[test]
+fn automatic_popup_never_appears_for_an_empty_selection() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "  ".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "an empty caret raises nothing"
+    );
+}
+
+#[test]
+fn automatic_popup_falls_back_to_the_release_point_without_a_selection_end() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "no rectangle here".to_string(),
+        end: None,
+        password: false,
+        own_window: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 300, y: 240 }),
+        "the cursor is the fallback anchor"
+    );
+}
+
+#[test]
+fn automatic_popup_never_appears_in_a_password_field() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "hunter2".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: true,
+        own_window: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible);
+}
+
+#[test]
+fn automatic_popup_stays_silent_while_a_fullscreen_window_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(!shell.platform().popup_visible, "no Popup over fullscreen");
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        0,
+        "the selection is not even read"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "the silenced release is dropped, not replayed"
+    );
+}
+
+#[test]
+fn no_result_window_appears_while_fullscreen_is_in_front() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("A long selected paragraph.".to_string());
+    platform.target = Some(Target(3));
+    let mut shell = shell_with_llm_on(
+        platform,
+        chat.clone(),
+        Some("sk-test"),
+        FakeCredentials::default(),
+    );
+
+    open_popup_via_selection_mode(&mut shell);
+    shell.platform_mut().fullscreen = true;
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        !shell.platform().result_visible,
+        "no result window over fullscreen"
+    );
+    assert!(chat.calls().is_empty(), "the Action does not even run");
+
+    shell.platform_mut().fullscreen = false;
+    open_popup_via_selection_mode(&mut shell);
+    shell.handle(ShellEvent::PopupAction(1));
+    assert!(
+        shell.platform().result_visible,
+        "waiting shows off fullscreen"
+    );
+    shell.platform_mut().fullscreen = true;
+    poll_until(&mut shell, |platform| !platform.result_visible);
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Waiting for the endpoint..."),
+        "the late answer is dropped, not shown"
+    );
+}
+
+#[test]
+fn notices_show_no_result_window_while_fullscreen_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    let mut shell = Shell::new(platform);
+
+    shell.handle(ShellEvent::Notice("A notice.".to_string()));
+
+    assert!(
+        !shell.platform().result_visible,
+        "no notice over fullscreen"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    shell.handle(ShellEvent::Notice("A notice.".to_string()));
+    assert!(shell.platform().result_visible);
+    assert_eq!(shell.platform().result_text.as_deref(), Some("A notice."));
+}
+
+#[test]
+fn a_failed_listen_notices_except_while_fullscreen_is_in_front() {
+    // Deterministic phases driven through handle(), with no speech
+    // worker in between: the same failure notices without fullscreen
+    // and stays silent with it.
+    let mut shell = Shell::new(FakePlatform::new());
+
+    shell.handle(ShellEvent::SelectionSpeechFinished(Err(
+        "Speech is unavailable: no provider could speak.".to_string(),
+    )));
+    assert!(shell.platform().result_visible, "the failure is noticed");
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Speech is unavailable: no provider could speak.")
+    );
+
+    shell.handle(ShellEvent::ResultClosed);
+    shell.platform_mut().fullscreen = true;
+    shell.handle(ShellEvent::SelectionSpeechFinished(Err(
+        "Speech is unavailable: a different failure.".to_string(),
+    )));
+    assert!(
+        !shell.platform().result_visible,
+        "no notice over fullscreen"
+    );
+    assert_eq!(
+        shell.platform().result_text.as_deref(),
+        Some("Speech is unavailable: no provider could speak."),
+        "the fullscreen failure replaced nothing"
+    );
+    assert_eq!(
+        shell.platform().result_anchor,
+        None,
+        "not even an anchored notice appears over fullscreen"
+    );
+}
+
+#[test]
+fn selection_mode_opens_no_popup_while_fullscreen_is_in_front() {
+    let mut platform = FakePlatform::new();
+    platform.fullscreen = true;
+    let mut shell = Shell::new(platform);
+
+    open_popup_via_selection_mode(&mut shell);
+    assert!(
+        !shell.platform().popup_visible,
+        "the selection layer stays silent over fullscreen"
+    );
+}
+
+#[test]
+fn dragging_a_window_never_raises_the_popup_without_a_selection() {
+    // A window drag (a video player included) reports no selection: the
+    // focused element has no text selection to read back.
+    let mut platform = FakePlatform::new();
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+
+    shell.poll();
+
+    assert!(
+        !shell.platform().popup_visible,
+        "a window drag is not a text selection"
+    );
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        1,
+        "the real selection was asked and came back empty"
+    );
+}
+
+#[test]
+fn the_master_toggle_defaults_on_and_suppresses_the_automatic_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    let mut shell = Shell::new(platform);
+    assert!(shell.settings().auto_popup_enabled, "on by default");
+    assert_eq!(shell.platform().auto_watch, [true], "watching from startup");
+
+    shell.handle(ShellEvent::AutoPopupChanged(false));
+    assert!(!shell.settings().auto_popup_enabled);
+    assert_eq!(shell.platform().auto_watch, [true, false]);
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "off suppresses the Popup");
+
+    shell.handle(ShellEvent::AutoPopupChanged(true));
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "back on raises it again");
+}
+
+fn auto_selection(text: &str, end: Point) -> CurrentSelection {
+    CurrentSelection {
+        text: text.to_string(),
+        end: Some(end),
+        password: false,
+        own_window: false,
+    }
+}
+
+#[test]
+fn a_keyboard_selection_raises_the_popup_after_it_settles() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("keyboard words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    // The selection settles within the 150 ms budget: 5 polls of 25 ms.
+    for _ in 0..4 {
+        shell.poll();
+        assert!(!shell.platform().popup_visible, "not before the settle");
+    }
+    shell.poll();
+
+    assert!(shell.platform().popup_visible, "the Popup opens on settle");
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 320, y: 260 }),
+        "anchored at the bottom-right of the selection end"
+    );
+}
+
+#[test]
+fn a_changing_keyboard_selection_restarts_the_settle() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("first", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    for _ in 0..4 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible);
+
+    shell.platform_mut().current = Some(auto_selection("first draft", Point { x: 340, y: 260 }));
+    for _ in 0..4 {
+        shell.poll();
+        assert!(!shell.platform().popup_visible, "still settling");
+    }
+    shell.poll();
+
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 340, y: 260 }));
+}
+
+#[test]
+fn a_keyboard_selection_in_an_own_window_never_raises_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("typed in the Bar", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+
+    for _ in 0..10 {
+        shell.poll();
+    }
+
+    assert!(
+        !shell.platform().popup_visible,
+        "the toolkit's own windows stay silent"
+    );
+}
+
+#[test]
+fn a_keyboard_selection_in_a_password_field_never_raises_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        password: true,
+        ..auto_selection("hunter2", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+
+    for _ in 0..10 {
+        shell.poll();
+    }
+
+    assert!(!shell.platform().popup_visible, "secrets raise nothing");
+}
+
+#[test]
+fn an_empty_keyboard_selection_never_raises_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("   ", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    for _ in 0..10 {
+        shell.poll();
+    }
+
+    assert!(
+        !shell.platform().popup_visible,
+        "an empty caret raises nothing"
+    );
+}
+
+#[test]
+fn a_double_clicked_word_raises_the_popup_immediately() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("word", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+
+    shell.poll();
+
+    assert!(
+        shell.platform().popup_visible,
+        "no settle for a double-click"
+    );
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 320, y: 260 }));
+    assert_eq!(shell.platform().current_calls.get(), 1);
+}
+
+#[test]
+fn a_double_click_in_a_password_field_or_own_window_stays_silent() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        password: true,
+        ..auto_selection("hunter2", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "a password raises nothing");
+
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("typed in the Bar", Point { x: 320, y: 260 })
+    });
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "own windows stay silent");
+}
+
+#[test]
+fn a_new_selection_reanchors_an_open_popup_without_hiding_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_hide_calls, 0);
+
+    shell.platform_mut().current = Some(auto_selection("second words", Point { x: 380, y: 300 }));
+    for _ in 0..8 {
+        shell.poll();
+    }
+
+    assert!(shell.platform().popup_visible, "still open, never closed");
+    assert_eq!(
+        shell.platform().popup_point,
+        Some(Point { x: 380, y: 300 }),
+        "anchored at the new selection"
+    );
+    assert_eq!(shell.platform().popup_hide_calls, 0, "re-anchored in place");
+}
+
+#[test]
+fn escape_pressed_before_the_popup_opens_does_not_dismiss_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    // Escape with no Popup open: its press went in before any Popup.
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens");
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the stale Escape seen at opening does not dismiss it"
+    );
+
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "still open after the release"
+    );
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "a new Escape pressed after opening dismisses it"
+    );
+    shell.platform_mut().escape = false;
+}
+
+#[test]
+fn an_escape_tap_before_the_popup_opens_does_not_dismiss_it_but_a_new_one_does() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+
+    // A tap lands before any Popup exists, then the Popup opens.
+    shell.platform().tap_escape();
+    shell.poll();
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens");
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the tap from before opening does not dismiss it"
+    );
+
+    // A fresh tap after opening dismisses it.
+    shell.platform().tap_escape();
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "the new tap dismisses it");
+}
+
+#[test]
+fn a_short_escape_tap_after_the_popup_opens_still_dismisses_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    // One poll of Escape: a tap shorter than the 25 ms poll interval,
+    // carried by the pressed-since-last-read bit on the real platform.
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "the tap dismisses it");
+    shell.platform_mut().escape = false;
+}
+
+#[test]
+fn escape_by_polling_dismisses_the_automatic_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "Escape dismisses a Popup that never took focus"
+    );
+
+    shell.platform_mut().escape = false;
+    for _ in 0..10 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the same selection does not raise it again"
+    );
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 360, y: 280 }));
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 360, y: 280 }));
+}
+
+#[test]
+fn leaving_fullscreen_seeds_the_preexisting_selection_as_baseline_without_opening() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("hidden words", Point { x: 320, y: 260 }));
+    platform.fullscreen = true;
+    let mut shell = Shell::new(platform);
+
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible, "silent over fullscreen");
+    assert_eq!(
+        shell.platform().current_calls.get(),
+        0,
+        "the selection is never read during fullscreen"
+    );
+
+    shell.platform_mut().fullscreen = false;
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the pre-existing selection does not open on exit"
+    );
+
+    shell.platform_mut().current = Some(auto_selection("after exit", Point { x: 360, y: 280 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a later change opens");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 360, y: 280 }));
+}
+
+#[test]
+fn a_genuinely_empty_selection_clears_the_served_signature() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // The selection collapses completely, outside any exclusion.
+    shell.platform_mut().current = Some(CurrentSelection {
+        text: String::new(),
+        end: None,
+        password: false,
+        own_window: false,
+    });
+    for _ in 0..3 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible);
+
+    // Re-selecting the same text by keyboard opens again.
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "the same text opens afresh");
+}
+
+#[test]
+fn a_real_change_invalidates_the_served_signature_before_it_settles() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // One poll of a different selection is enough to invalidate.
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 360, y: 280 }));
+    shell.poll();
+
+    shell.platform_mut().current = Some(auto_selection("first words", Point { x: 320, y: 260 }));
+    for _ in 0..4 {
+        shell.poll();
+        assert!(!shell.platform().popup_visible, "still settling");
+    }
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the first text opens again once stable"
+    );
+}
+
+#[test]
+fn entering_fullscreen_dismisses_the_automatic_popup_and_keeps_it_closed_on_exit() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().fullscreen = true;
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "hidden over fullscreen");
+
+    shell.platform_mut().fullscreen = false;
+    for _ in 0..8 {
+        shell.poll();
+    }
+    assert!(!shell.platform().popup_visible, "still closed after exit");
+
+    shell.platform_mut().current = Some(auto_selection("new words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection opens");
+}
+
+#[test]
+fn a_release_with_the_served_selection_does_not_reopen_the_popup() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    // Dragging a window or title over the retained selection releases
+    // with the served signature: it must not resurrect the Popup.
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "same signature, no reopen");
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "a new selection opens");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
+fn a_double_click_on_the_served_word_still_opens_the_popup() {
+    // Ticket 02 behaviour, kept on purpose: a double-click is an
+    // unequivocal gesture on that word, unlike a release that merely
+    // ends over a retained selection. Same signature still opens.
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    shell.platform_mut().escape = false;
+    shell.poll();
+    assert!(!shell.platform().popup_visible);
+
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the double-click reopens");
+}
+
+#[test]
+fn closing_the_action_result_does_not_resurrect_the_popup_for_the_same_selection() {
+    let chat = FakeChat::new(FakeAnswer::Reply("Short summary."));
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    platform.target = Some(Target(3));
+    platform.still_there = true;
+    let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.handle(ShellEvent::PopupAction(1));
+    poll_until(&mut shell, |platform| {
+        platform.result_text.as_deref() == Some("Short summary.")
+    });
+    assert!(!shell.platform().popup_visible);
+
+    // While the result window has focus its own text is what reads back.
+    shell.platform_mut().current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("selected words", Point { x: 320, y: 260 })
+    });
+    for _ in 0..10 {
+        shell.poll();
+    }
+
+    shell.handle(ShellEvent::ResultClosed);
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..10 {
+        shell.poll();
+        assert!(
+            !shell.platform().popup_visible,
+            "the same selection does not raise the Popup again"
+        );
+    }
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
+fn leaving_fullscreen_does_not_resurrect_a_selection_already_served() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+
+    shell.platform_mut().escape = true;
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "dismissed before fullscreen"
+    );
+    shell.platform_mut().escape = false;
+
+    // Unreadable, then own-window readings while the selection is served.
+    shell.platform_mut().current = None;
+    for _ in 0..3 {
+        shell.poll();
+    }
+    shell.platform_mut().current = Some(CurrentSelection {
+        own_window: true,
+        ..auto_selection("selected words", Point { x: 320, y: 260 })
+    });
+    for _ in 0..3 {
+        shell.poll();
+    }
+
+    shell.platform_mut().fullscreen = true;
+    for _ in 0..3 {
+        shell.poll();
+    }
+    shell.platform_mut().fullscreen = false;
+    shell.platform_mut().current = Some(auto_selection("selected words", Point { x: 320, y: 260 }));
+    for _ in 0..10 {
+        shell.poll();
+        assert!(
+            !shell.platform().popup_visible,
+            "exit from fullscreen does not resurrect the same selection"
+        );
+    }
+
+    shell.platform_mut().current = Some(auto_selection("other words", Point { x: 380, y: 300 }));
+    for _ in 0..5 {
+        shell.poll();
+    }
+    assert!(shell.platform().popup_visible, "a new selection raises it");
+    assert_eq!(shell.platform().popup_point, Some(Point { x: 380, y: 300 }));
+}
+
+#[test]
+fn clicking_outside_the_automatic_popup_dismisses_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().double_click = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+
+    shell.platform_mut().press = Some(Point { x: 400, y: 280 });
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "a press inside the Popup leaves it open for its own click"
+    );
+
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "a press outside dismisses the automatic Popup"
+    );
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [false],
+        "dismissal never takes focus"
+    );
+
+    for _ in 0..10 {
+        shell.poll();
+    }
+    assert!(
+        !shell.platform().popup_visible,
+        "the same selection does not raise it again"
+    );
+}
+
+#[test]
+fn clicking_outside_the_selection_mode_popup_keeps_its_focus_loss_dismissal() {
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = Shell::new(platform);
+    open_popup_via_selection_mode(&mut shell);
+    assert!(shell.platform().popup_visible);
+    assert_eq!(shell.platform().popup_activate_calls, [true]);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "polling never dismisses the focused Popup on a press"
+    );
+
+    shell.handle(ShellEvent::PopupDismissed);
+    assert!(
+        !shell.platform().popup_visible,
+        "focus loss still dismisses it"
+    );
+}
+
+#[test]
+fn a_press_before_the_automatic_popup_opens_does_not_dismiss_it() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    let mut shell = Shell::new(platform);
+    shell.platform_mut().popup_bounds = Some(ScreenRect {
+        x: 320,
+        y: 260,
+        width: 200,
+        height: 48,
+    });
+    // The press that started the selection drag, delivered with its release.
+    shell.platform_mut().press = Some(Point { x: 100, y: 100 });
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(shell.platform().popup_visible, "the Popup opens on release");
+
+    shell.poll();
+    assert!(
+        shell.platform().popup_visible,
+        "the drag's own press was drained before the Popup opened"
+    );
+}
+
+#[test]
+fn the_automatic_popup_never_activates_but_the_selection_mode_popup_does() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(auto_selection("some words", Point { x: 320, y: 260 }));
+    platform.release = Some(Point { x: 300, y: 240 });
+    let mut shell = Shell::new(platform);
+    shell.poll();
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [false],
+        "the automatic Popup never steals focus"
+    );
+
+    let mut platform = FakePlatform::new();
+    platform.uia = UiaRead::Text("Selected.".to_string());
+    let mut shell = Shell::new(platform);
+    open_popup_via_selection_mode(&mut shell);
+    assert_eq!(
+        shell.platform().popup_activate_calls,
+        [true],
+        "the Selection mode Popup keeps its focus"
+    );
+}
+
+#[test]
+fn automatic_popup_stays_silent_while_the_color_picker_runs() {
+    let mut platform = FakePlatform::new();
+    platform.current = Some(CurrentSelection {
+        text: "selected words".to_string(),
+        end: Some(Point { x: 320, y: 260 }),
+        password: false,
+        own_window: false,
+    });
+    let mut shell = Shell::new(platform);
+    shell.handle(ShellEvent::QueryEdited("c ".to_string()));
+    shell.handle(ShellEvent::Activate(0));
+    assert!(shell.platform().picker, "the color picker is armed");
+
+    shell.platform_mut().release = Some(Point { x: 300, y: 240 });
+    shell.poll();
+    assert!(!shell.platform().popup_visible, "no Popup over the picker");
+
+    shell.platform_mut().click = Some(Point { x: 700, y: 420 });
+    shell.poll();
+    assert!(!shell.platform().picker, "the click ends the picker");
+    shell.poll();
+    assert!(
+        !shell.platform().popup_visible,
+        "the picker click never replays as a selection"
+    );
 }
 
 #[test]
@@ -1428,7 +3325,6 @@ fn a_password_selection_yields_nothing_and_no_popup() {
     let mut platform = FakePlatform::new();
     platform.uia = UiaRead::Password;
     platform.classic = Some("hunter2".to_string());
-    platform.simulated_text = Some("also secret".to_string());
     platform.target = Some(Target(7));
     let mut shell = Shell::new(platform);
 
@@ -1437,19 +3333,12 @@ fn a_password_selection_yields_nothing_and_no_popup() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "a password never falls back to a simulated copy"
-    );
-    assert!(shell.platform().restored.is_empty());
 }
 
 #[test]
-fn a_terminal_selection_gets_no_simulated_copy_and_no_popup() {
+fn a_terminal_selection_without_ui_text_gets_no_popup() {
     let mut platform = FakePlatform::new();
     platform.surface = Surface::Terminal;
-    platform.simulated_text = Some("would be an interrupt".to_string());
     let mut shell = Shell::new(platform);
 
     shell.handle(ShellEvent::SelectionModeHotkey);
@@ -1457,18 +3346,12 @@ fn a_terminal_selection_gets_no_simulated_copy_and_no_popup() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().simulate_calls,
-        0,
-        "Ctrl+C in a terminal is an interrupt, never a copy"
-    );
 }
 
 #[test]
-fn a_file_clipboard_blocks_the_simulated_copy() {
+fn a_drag_without_a_readable_selection_gets_no_popup() {
     let mut platform = FakePlatform::new();
     platform.clipboard = ClipboardPayload::Files;
-    platform.simulated_text = Some("not read".to_string());
     let mut shell = Shell::new(platform);
 
     shell.handle(ShellEvent::SelectionModeHotkey);
@@ -1476,26 +3359,6 @@ fn a_file_clipboard_blocks_the_simulated_copy() {
     shell.poll();
 
     assert!(!shell.platform().popup_visible);
-    assert_eq!(shell.platform().simulate_calls, 0);
-}
-
-#[test]
-fn the_selected_text_hotkey_opens_the_popup_without_selection_mode() {
-    let mut platform = FakePlatform::new();
-    platform.uia = UiaRead::Text("Already selected text".to_string());
-    platform.cursor = Point { x: 50, y: 60 };
-    platform.target = Some(Target(9));
-    let mut shell = Shell::new(platform);
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-
-    assert!(shell.platform().popup_visible);
-    assert_eq!(
-        shell.platform().popup_actions,
-        ["Listen", "Summarize", "Translate"]
-    );
-    assert_eq!(shell.platform().popup_point, Some(Point { x: 50, y: 60 }));
-    assert!(!shell.selection_mode());
 }
 
 #[test]
@@ -1512,7 +3375,7 @@ fn a_summarize_action_returns_the_answer_in_the_result_window_and_copy_copies_it
         FakeCredentials::default(),
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(
@@ -1567,7 +3430,7 @@ fn the_translate_action_uses_its_own_instruction() {
         FakeCredentials::default(),
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(2));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -1590,7 +3453,7 @@ fn replace_is_offered_only_when_the_selection_is_still_held() {
         let mut shell =
             shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-        shell.handle(ShellEvent::SelectedTextHotkey);
+        open_popup_via_selection_mode(&mut shell);
         shell.handle(ShellEvent::PopupAction(1));
         poll_until(&mut shell, |platform| {
             platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -1613,7 +3476,7 @@ fn replace_inserts_the_answer_into_the_target_and_hides_the_windows() {
     platform.still_there = true;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -1639,7 +3502,7 @@ fn a_failed_replacement_copies_the_text_and_says_so() {
     platform.insert_works = false;
     let mut shell = shell_with_llm_on(platform, chat, Some("sk-test"), FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -1661,34 +3524,13 @@ fn escape_dismisses_the_popup() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = Shell::new(platform);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Escape);
 
     assert!(!shell.platform().popup_visible);
     assert!(!shell.selection_mode());
-}
-
-#[test]
-fn copy_first_platform_shows_a_notice_instead_of_a_phantom_popup() {
-    let mut platform = FakePlatform::new();
-    platform.no_text_notice =
-        Some("Copy some text first, then press the hotkey again.".to_string());
-    platform.clipboard = ClipboardPayload::Empty;
-    let mut shell = Shell::with_settings(platform, Settings::default(), None);
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-
-    assert!(
-        !shell.platform().popup_visible,
-        "no Popup without copied text"
-    );
-    assert!(shell.platform().result_visible);
-    assert_eq!(
-        shell.platform().result_text.as_deref(),
-        Some("Copy some text first, then press the hotkey again.")
-    );
 }
 
 #[test]
@@ -1738,7 +3580,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Ctrl+Alt+Space".to_string(),
         selection_mode: "Ctrl+Shift+F5".to_string(),
-        selected_text: "Alt+Win+1".to_string(),
         capture: "Ctrl+Shift+8".to_string(),
         loupe: "Ctrl+Shift+F7".to_string(),
         double_press: "Ctrl+Alt+F9".to_string(),
@@ -1747,7 +3588,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     let expected = Hotkeys {
         bar: Chord::parse("Ctrl+Alt+Space").expect("chord"),
         selection_mode: Chord::parse("Ctrl+Shift+F5").expect("chord"),
-        selected_text: Chord::parse("Alt+Win+1").expect("chord"),
         capture: Chord::parse("Ctrl+Shift+8").expect("chord"),
         loupe: Chord::parse("Ctrl+Shift+F7").expect("chord"),
         double_press: Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -1758,7 +3598,6 @@ fn the_selection_hotkeys_persist_and_apply_without_a_restart() {
     shell.handle(ShellEvent::HotkeysChanged {
         bar: "Alt+Space".to_string(),
         selection_mode: "Q".to_string(),
-        selected_text: "Ctrl+Alt+W".to_string(),
         capture: "Ctrl+Alt+X".to_string(),
         loupe: "Ctrl+Alt+L".to_string(),
         double_press: "Ctrl+Alt+C".to_string(),
@@ -1779,7 +3618,7 @@ fn an_action_without_an_llm_shows_the_setup_notice_in_the_result_window() {
     platform.uia = UiaRead::Text("Selected.".to_string());
     let mut shell = shell_with_llm_on(platform, chat.clone(), None, FakeCredentials::default());
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
 
     assert!(!shell.platform().popup_visible);
@@ -2002,6 +3841,56 @@ impl Speaker for FakeSpeaker {
     }
 }
 
+/// A speaker whose failure waits for the gate, so a test can land a
+/// newer Direct result before the stale voice error arrives.
+struct GatedSpeaker {
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    spoken: Arc<Mutex<Vec<String>>>,
+    returned: Arc<Mutex<usize>>,
+    failure: String,
+}
+
+impl GatedSpeaker {
+    fn failing(failure: &str) -> Arc<Self> {
+        Arc::new(Self {
+            gate: Arc::new((Mutex::new(false), Condvar::new())),
+            spoken: Arc::new(Mutex::new(Vec::new())),
+            returned: Arc::new(Mutex::new(0)),
+            failure: failure.to_string(),
+        })
+    }
+
+    fn open(&self) {
+        let (lock, ready) = &*self.gate;
+        *lock.lock().expect("gated speaker gate") = true;
+        ready.notify_all();
+    }
+}
+
+impl Speaker for GatedSpeaker {
+    fn speak(&self, _settings: &SpeechSettings, text: &str) -> Result<(), String> {
+        self.spoken
+            .lock()
+            .expect("gated speaker")
+            .push(text.to_string());
+        let (lock, ready) = &*self.gate;
+        let mut open = lock.lock().expect("gated speaker gate");
+        while !*open {
+            open = ready.wait(open).expect("gated speaker gate");
+        }
+        *self.returned.lock().expect("gated speaker returned") += 1;
+        Err(self.failure.clone())
+    }
+
+    fn voices(
+        &self,
+        _settings: &SpeechSettings,
+        _provider: ProviderKind,
+    ) -> Result<Vec<Voice>, String> {
+        Ok(Vec::new())
+    }
+}
+
 struct UnavailableBackend(&'static str);
 
 impl SpeechBackend for UnavailableBackend {
@@ -2055,8 +3944,15 @@ fn shell_with_speaker_on(platform: FakePlatform, speaker: Arc<dyn Speaker>) -> S
     )
 }
 
+fn open_popup_via_selection_mode(shell: &mut Shell<FakePlatform>) {
+    let point = shell.platform().cursor;
+    shell.handle(ShellEvent::SelectionModeHotkey);
+    shell.platform_mut().release = Some(point);
+    shell.poll();
+}
+
 fn open_action_result(shell: &mut Shell<FakePlatform>) {
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2673,7 +4569,7 @@ fn an_uploaded_svg_is_accepted_and_an_invalid_file_is_rejected_with_a_message() 
     );
     let actions_path = folder.join("actions.tsv");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::NewAction);
     shell.handle(ShellEvent::ActionSvgUpload);
 
@@ -2753,7 +4649,7 @@ fn creating_an_action_from_the_popup_takes_two_steps_and_it_appears_in_the_popup
     assert!(seeded.contains("Summarize"), "{seeded}");
     assert!(seeded.contains("Translate"), "{seeded}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert_eq!(
         shell.platform().popup_actions,
         ["Listen", "Summarize", "Translate"]
@@ -2832,7 +4728,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     let text = std::fs::read_to_string(&actions_path).expect("actions file");
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     poll_until(&mut shell, |platform| {
         platform.result_text.as_deref() != Some("Waiting for the endpoint...")
@@ -2866,7 +4762,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
     );
     assert!(text.contains("Summarize in one sentence."), "{text}");
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert_eq!(shell.platform().popup_actions, ["Summarize", "Translate"]);
 
     let mut restarted_platform = FakePlatform::new();
@@ -2876,7 +4772,7 @@ fn editing_and_deleting_actions_in_settings_applies_immediately_and_survives_res
         FakeChat::new(FakeAnswer::Reply("Still edited.")),
         settings_path,
     );
-    restarted.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut restarted);
     assert_eq!(
         restarted.platform().popup_actions,
         ["Summarize", "Translate"],
@@ -2898,7 +4794,7 @@ fn opening_settings_dismisses_the_popup_so_action_lists_cannot_go_stale() {
         settings_path,
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     assert!(shell.platform().popup_visible);
 
     shell.handle(ShellEvent::Settings);
@@ -2933,14 +4829,14 @@ fn listen_superseding_an_llm_action_closes_the_waiting_result() {
         SpeechServices { speaker },
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(1));
     assert!(
         shell.platform().result_visible,
         "the LLM action shows its waiting result"
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     assert!(
         !shell.platform().result_visible,
@@ -2974,7 +4870,7 @@ fn listen_on_selected_text_speaks_it_and_never_calls_the_llm() {
         SpeechServices { speaker },
     );
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |_| !recorded.lock().expect("spoken").is_empty());
 
@@ -3004,7 +4900,7 @@ fn listen_on_selected_text_with_every_provider_unavailable_shows_the_notice() {
     ]));
     let mut shell = shell_with_speaker_on(selected_text_platform(), speaker);
 
-    shell.handle(ShellEvent::SelectedTextHotkey);
+    open_popup_via_selection_mode(&mut shell);
     shell.handle(ShellEvent::PopupAction(0));
     poll_until(&mut shell, |platform| platform.result_text.is_some());
 
@@ -3285,27 +5181,6 @@ fn text_copied_from_a_password_field_is_skipped() {
     shell.handle(ShellEvent::QueryEdited("p ".to_string()));
 
     assert_eq!(shell.platform().rows[0].title, "No copies yet");
-}
-
-#[test]
-fn the_simulated_copy_and_restore_cycle_never_enters_the_lists() {
-    let mut shell = Shell::new(FakePlatform::new());
-    shell.platform_mut().loopback_clipboard = true;
-    shell.platform_mut().simulated_text = Some("selected words".to_string());
-
-    shell.handle(ShellEvent::SelectedTextHotkey);
-    assert!(
-        shell.platform().popup_visible,
-        "the selection still opens the Popup"
-    );
-    shell.poll();
-
-    shell.handle(ShellEvent::QueryEdited("p ".to_string()));
-    assert_eq!(
-        shell.platform().rows[0].title,
-        "No copies yet",
-        "neither the simulated copy nor the restore write is listed"
-    );
 }
 
 #[test]

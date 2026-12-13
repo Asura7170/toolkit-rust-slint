@@ -66,13 +66,17 @@ impl Keywords {
     }
 }
 
-/// The Ctrl+C C sequence that opens the Popup on the fresh copy. It is a
-/// double chord on Windows and has a single-chord fallback when disabled.
+/// The Ctrl+C C Direct shortcut: two identical copies run the target
+/// Action on the fresh copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sequences {
     pub chord: Chord,
     pub enabled: bool,
     pub window_ms: u16,
+    /// Name of the Action the Direct shortcut runs; resolved against the
+    /// catalog at fire time, so a renamed or deleted Action is reported
+    /// instead of silently running another one.
+    pub direct_action: String,
 }
 
 impl Sequences {
@@ -86,6 +90,7 @@ impl Default for Sequences {
             chord: Chord::parse("Ctrl+C").expect("the default chord parses"),
             enabled: true,
             window_ms: 300,
+            direct_action: "Translate".to_string(),
         }
     }
 }
@@ -106,6 +111,8 @@ pub struct Settings {
     pub capture_cap: u16,
     /// Start at login (Linux autostart entry); ignored on other platforms.
     pub autostart_enabled: bool,
+    /// The Popup appears by itself when a mouse selection ends.
+    pub auto_popup_enabled: bool,
 }
 
 impl Default for Settings {
@@ -120,6 +127,7 @@ impl Default for Settings {
             clipboard_cap: Self::DEFAULT_CLIPBOARD_CAP,
             capture_cap: Self::DEFAULT_CAPTURE_CAP,
             autostart_enabled: true,
+            auto_popup_enabled: true,
         }
     }
 }
@@ -160,12 +168,6 @@ impl Settings {
                     }
                     continue;
                 }
-                "selected_text_hotkey" => {
-                    if let Some(chord) = Chord::parse(value) {
-                        settings.hotkeys.selected_text = chord;
-                    }
-                    continue;
-                }
                 "speech_provider" => {
                     if let Some(provider) = ProviderKind::from_key(value) {
                         settings.speech.provider = provider;
@@ -202,6 +204,12 @@ impl Settings {
                     }
                     continue;
                 }
+                "auto_popup_enabled" => {
+                    if let Ok(enabled) = value.parse::<bool>() {
+                        settings.auto_popup_enabled = enabled;
+                    }
+                    continue;
+                }
                 "autostart_enabled" => {
                     if let Ok(enabled) = value.parse::<bool>() {
                         settings.autostart_enabled = enabled;
@@ -226,6 +234,12 @@ impl Settings {
                 }
                 "capture_cap" => {
                     settings.capture_cap = Self::cap_from(value, Self::DEFAULT_CAPTURE_CAP);
+                    continue;
+                }
+                "popup_sequence_action" => {
+                    if !value.is_empty() {
+                        settings.sequences.direct_action = value.to_string();
+                    }
                     continue;
                 }
                 "popup_sequence_window_ms" => {
@@ -258,7 +272,7 @@ impl Settings {
     pub fn to_text(&self) -> String {
         let keywords = &self.keywords;
         format!(
-            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\nselected_text_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\n",
+            "calculator={}\nemoji={}\ncolor={}\nclipboard={}\ntimer={}\ncapture={}\nselection_mode_hotkey={}\ncapture_hotkey={}\nloupe_hotkey={}\npopup_sequence_enabled={}\npopup_sequence_window_ms={}\nendpoint={}\nmodel={}\nspeech_provider={}\nsapi_voice={}\nonline_voice={}\nlocal_voice={}\nocr_model={}\nclipboard_cap={}\ncapture_cap={}\ndouble_press_hotkey={}\nautostart_enabled={}\nbar_hotkey={}\nauto_popup_enabled={}\npopup_sequence_action={}\n",
             keywords.calculator,
             keywords.emoji,
             keywords.color,
@@ -266,7 +280,6 @@ impl Settings {
             keywords.timer,
             keywords.capture,
             self.hotkeys.selection_mode.to_text(),
-            self.hotkeys.selected_text.to_text(),
             self.hotkeys.capture.to_text(),
             self.hotkeys.loupe.to_text(),
             self.sequences.enabled,
@@ -283,6 +296,8 @@ impl Settings {
             self.hotkeys.double_press.to_text(),
             self.autostart_enabled,
             self.hotkeys.bar.to_text(),
+            self.auto_popup_enabled,
+            self.sequences.direct_action,
         )
     }
 
@@ -407,7 +422,6 @@ mod tests {
             hotkeys: crate::hotkeys::Hotkeys {
                 bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Shift+F5").expect("chord"),
-                selected_text: crate::hotkeys::Chord::parse("Alt+Win+1").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Shift+8").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
                 double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -420,7 +434,6 @@ mod tests {
             text.contains("selection_mode_hotkey=Ctrl+Shift+F5"),
             "{text}"
         );
-        assert!(text.contains("selected_text_hotkey=Alt+Win+1"), "{text}");
         assert!(text.contains("capture_hotkey=Ctrl+Shift+8"), "{text}");
         assert_eq!(Settings::from_text(&text), settings);
     }
@@ -431,7 +444,6 @@ mod tests {
         let text = settings.to_text();
 
         assert!(text.contains("selection_mode_hotkey=Ctrl+Alt+Q"), "{text}");
-        assert!(text.contains("selected_text_hotkey=Ctrl+Alt+W"), "{text}");
         assert!(text.contains("capture_hotkey=Ctrl+Alt+X"), "{text}");
         assert_eq!(Settings::from_text(&text).hotkeys, settings.hotkeys);
         assert_eq!(
@@ -442,9 +454,7 @@ mod tests {
 
     #[test]
     fn an_unparseable_hotkey_line_falls_back_to_its_default() {
-        let settings = Settings::from_text(
-            "selection_mode_hotkey=not a chord\nselected_text_hotkey=Ctrl+Alt+\ncapture_hotkey=\n",
-        );
+        let settings = Settings::from_text("selection_mode_hotkey=not a chord\ncapture_hotkey=\n");
 
         assert_eq!(
             settings.hotkeys,
@@ -454,12 +464,22 @@ mod tests {
     }
 
     #[test]
+    fn a_retired_selected_text_key_is_ignored_on_load() {
+        let settings = Settings::from_text("selected_text_hotkey=Ctrl+Alt+W\n");
+
+        assert_eq!(settings.hotkeys, Settings::default().hotkeys);
+        assert!(
+            !settings.to_text().contains("selected_text_hotkey="),
+            "the retired key is not written back"
+        );
+    }
+
+    #[test]
     fn the_loupe_hotkey_round_trips_and_defaults_to_ctrl_shift_l() {
         let settings = Settings {
             hotkeys: crate::hotkeys::Hotkeys {
                 bar: crate::hotkeys::Chord::parse("Ctrl+Alt+Space").expect("chord"),
                 selection_mode: crate::hotkeys::Chord::parse("Ctrl+Alt+Q").expect("chord"),
-                selected_text: crate::hotkeys::Chord::parse("Ctrl+Alt+W").expect("chord"),
                 capture: crate::hotkeys::Chord::parse("Ctrl+Alt+X").expect("chord"),
                 loupe: crate::hotkeys::Chord::parse("Ctrl+Shift+F7").expect("chord"),
                 double_press: crate::hotkeys::Chord::parse("Ctrl+Alt+F9").expect("chord"),
@@ -530,6 +550,40 @@ mod tests {
             let settings = Settings::from_text(given);
             assert_eq!(settings.sequences.window_ms, expected, "{given}");
         }
+    }
+
+    #[test]
+    fn the_automatic_popup_toggle_defaults_on_and_round_trips() {
+        assert!(Settings::default().auto_popup_enabled);
+        let settings = Settings::from_text("auto_popup_enabled=false\n");
+        assert!(!settings.auto_popup_enabled);
+        let settings = Settings::from_text("auto_popup_enabled=maybe\n");
+        assert!(settings.auto_popup_enabled, "a bad value keeps the default");
+        let settings = Settings {
+            auto_popup_enabled: false,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
+    }
+
+    #[test]
+    fn the_direct_action_defaults_to_translate_and_round_trips() {
+        assert_eq!(Settings::default().sequences.direct_action, "Translate");
+        let settings = Settings::from_text("popup_sequence_action=Summarize\n");
+        assert_eq!(settings.sequences.direct_action, "Summarize");
+        let settings = Settings::from_text("popup_sequence_action=\n");
+        assert_eq!(
+            settings.sequences.direct_action, "Translate",
+            "an empty value keeps the default"
+        );
+        let settings = Settings {
+            sequences: super::Sequences {
+                direct_action: "Listen".to_string(),
+                ..super::Sequences::default()
+            },
+            ..Settings::default()
+        };
+        assert_eq!(Settings::from_text(&settings.to_text()), settings);
     }
 
     #[test]
