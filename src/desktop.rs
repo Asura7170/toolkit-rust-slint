@@ -2408,21 +2408,23 @@ fn anchored_position(at: Point, width: u32, height: u32) -> (i32, i32) {
 }
 
 fn anchored_position_in(at: Point, width: u32, height: u32, area: WorkArea) -> (i32, i32) {
-    let width = width as i32;
-    let height = height as i32;
-    let right = area.x + area.width as i32;
-    let bottom = area.y + area.height as i32;
-    let mut x = at.x + 16;
+    // i64 throughout: extreme anchors clamp instead of overflowing.
+    let width = i64::from(width);
+    let height = i64::from(height);
+    let right = i64::from(area.x) + i64::from(area.width);
+    let bottom = i64::from(area.y) + i64::from(area.height);
+    let mut x = i64::from(at.x) + 16;
     if x + width > right {
-        x = at.x - width - 16;
+        x = i64::from(at.x) - width - 16;
     }
-    let mut y = at.y + 16;
+    let mut y = i64::from(at.y) + 16;
     if y + height > bottom {
-        y = at.y - height - 16;
+        y = i64::from(at.y) - height - 16;
     }
+    let clamp = |value: i64| value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
     (
-        x.min(right - width).max(area.x),
-        y.min(bottom - height).max(area.y),
+        clamp(x.min(right - width).max(i64::from(area.x))),
+        clamp(y.min(bottom - height).max(i64::from(area.y))),
     )
 }
 
@@ -2526,6 +2528,24 @@ mod anchored_position_tests {
             anchored_position_in(Point { x: -100, y: 200 }, 200, 100, left_monitor),
             (-316, 216),
             "flipped inside the monitor at negative coordinates"
+        );
+    }
+
+    #[test]
+    fn anchored_does_not_overflow_at_the_coordinate_extremes() {
+        let primary = area(0, 0, 1920, 1080);
+        assert_eq!(
+            anchored_position_in(
+                Point {
+                    x: i32::MAX,
+                    y: i32::MIN
+                },
+                200,
+                100,
+                primary
+            ),
+            (1720, 0),
+            "extreme coordinates clamp inside the work area"
         );
     }
 
